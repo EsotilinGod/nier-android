@@ -9,6 +9,7 @@
 #include "nvn_shaders.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -221,6 +222,7 @@ bool read_whole(const std::string& path, std::string& out) {
 }
 
 struct Cache {
+    std::atomic<uint64_t> generation{0};
     std::mutex lock;
     std::unordered_map<std::string, std::unique_ptr<ShaderInfo>> by_hash;  // null: no usable .spv (logged once)
     std::unordered_map<std::string, std::string> resources;                // results.tsv, hash -> resources
@@ -233,6 +235,8 @@ Cache& cache() {
 }
 
 }  // namespace
+
+uint64_t shader_generation() { return cache().generation.load(std::memory_order_acquire); }
 
 const ShaderInfo* shader_by_hash(const std::string& hash) {
     Cache& k = cache();
@@ -302,6 +306,7 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
     info->written_storage = written_storage_bindings(info.get());
     info->masks_known = true;
     slot = std::move(info);
+    k.generation.fetch_add(1, std::memory_order_release);
     return slot.get();
 }
 

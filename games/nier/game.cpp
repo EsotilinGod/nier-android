@@ -93,11 +93,16 @@ void vsync_hook(CPU& c) {
 // twice the 3D scale drops 0.07, over 32 ms 0.01, and it climbs 0.01 under 30 ms; it stays within [min, 1], min being
 // 0.8333 (0.4 with a config flag) or the game's own override if lower (the float at *(main+0x12c7430), 1 unless the
 // game sets it: main+9bf670). At 720p that floor was 1056x594 and the Adreno 610 stays there. NX_NIER_MIN_SCALE
-// (0.3..1, default 0.6) is written into the override every frame: on a GPU that keeps up nothing changes.
+// applies on desktop. Android requests 1.0, which cannot lift any separate clamp inside the game.
 void resolution_floor() {
     static const float floor = [] {
         const char* e = std::getenv("NX_NIER_MIN_SCALE");
+#ifdef __ANDROID__
+        (void)e;
+        return 1.0f;  // Also ignore legacy lower presets on shortcut launches.
+#else
         return std::clamp(e ? float(std::atof(e)) : 0.6f, 0.3f, 1.0f);
+#endif
     }();
     if (const uint64_t override_min = (g_main && g_floor_slot_offset) ? ld<uint64_t>(g_main + g_floor_slot_offset) : 0) {
         uint32_t u;
@@ -205,6 +210,7 @@ void game::after_init() {
     if (up_addr) g_update = hook_function(up_addr, update_hook);
     if (!g_vsync_setter || !g_update) log("nier: frame-rate hooks not installed (%llx %llx)", (unsigned long long)g_vsync_setter,
                                           (unsigned long long)g_update);
+    log("nier: resolution override hook %s", g_update && g_floor_slot_offset ? "available" : "unavailable");
     if (md_addr) g_mesh_draw = hook_function(md_addr, mesh_draw_hook);
     if (!g_mesh_draw) log("nier: mesh draw hook not installed (offset %#llx)",
                           (unsigned long long)(md_addr ? md_addr - m->base : 0));

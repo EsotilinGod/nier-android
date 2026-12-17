@@ -50,13 +50,12 @@ import java.util.Map;
  * whose NX_* lines the runtime turns into its switches (the other keys it reads as settings):
  *   game text   the language of the game's texts (language=auto, default: the device's; or en-US, es, fr, de, it, ja,
  *               ko, zh-Hans, zh-Hant: runtime language.h hands it to the game as the console language)
- *   resolution  360p, 480p, 720p (default) or 1080p: NX_HANDHELD (1 below 1080p), resolution, NX_RENDER_RES, NX_RES
+ *   resolution  720p (default) or 1080p: NX_HANDHELD (1 below 1080p), resolution, NX_RENDER_RES, NX_RES
  *   fullscreen  the picture stretched to the whole screen (NX_STRETCH=1) or kept 16:9 (0, default)
  *   graphics    low (default), medium or high: textures one mip smaller (NX_LOD_BIAS=1), half a mip, or the game's own
  *   frame rate  30 (NX_FPS_CAP=30, default: runtime nvn_queue.cpp holds the present interval at 2) or 60
  *   shadows     on (NX_SHADOWS=1, default) or off (0: runtime nvn_draw.cpp skips the draws into shadow maps)
- *   minimum dynamic resolution  NX_NIER_MIN_SCALE: how low the game's dynamic resolution may take its 3D when the GPU
- *               is behind, 0.5, 0.6 (default), 0.7 or 0.8333 (the game's own floor; games/nier/game.cpp)
+ *   request full internal scale in games/nier/game.cpp. The game may impose its own limit.
  *   bloom       experimental: on (NX_DISABLE_BLOOM=0, default) or off (1: runtime nvn_draw.cpp skips every draw into a
  *               colour target's smaller mip levels, which is where bloom and blur chains go, and maybe other effects)
  *   FPS counter off (default) or on (NX_SHOW_FPS)
@@ -320,9 +319,9 @@ public class Launcher extends Activity {
                 new String[] {"Automatic (device language)", "English", "Español", "Français", "Deutsch", "Italiano",
                         "日本語", "한국어", "简体中文", "繁體中文"}, 0));
         options.add(new Option("RESOLUTION", "Resolución", "Resolution",
-                new String[] {"360p", "480p", "720p", "1080p"},
-                new String[] {"360p", "480p", "720p", "1080p"},
-                new String[] {"360p", "480p", "720p", "1080p"}, 2));
+                new String[] {"720p", "1080p"},
+                new String[] {"720p", "1080p"},
+                new String[] {"720p", "1080p"}, 0));
         options.add(new Option("NX_STRETCH", "Pantalla completa (estirar)", "Fullscreen (stretch)",
                 new String[] {"0", "1"},
                 new String[] {"Desactivada", "Activada"},
@@ -333,10 +332,8 @@ public class Launcher extends Activity {
                 new String[] {"30 fps", "60 fps (experimental)"}, new String[] {"30 fps", "60 fps (experimental)"}, 0));
         options.add(new Option("NX_SHADOWS", "Sombras", "Shadows", new String[] {"0", "1"},
                 new String[] {"Desactivadas", "Activadas"}, new String[] {"Off", "On"}, 1));
-        options.add(new Option("NX_NIER_MIN_SCALE", "Resolución dinámica mínima", "Minimum dynamic resolution",
-                new String[] {"0.5", "0.6", "0.7", "0.8333"},
-                new String[] {"50 % (más fluido)", "60 %", "70 %", "83 % (la del juego)"},
-                new String[] {"50% (smoother)", "60%", "70%", "83% (the game's)"}, 1));
+        options.add(new Option("NX_GPU_PROFILE", "Medir tiempo de GPU", "Measure GPU time",
+                new String[] {"0", "3"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 0));
         // Experimental: the runtime's heuristic (draws into mip levels above 0) was made on P5R, so it may take other
         // effects with the bloom. Bloom stays on unless the player turns it off.
         options.add(new Option("NX_DISABLE_BLOOM", "Bloom (experimental)", "Bloom (experimental)",
@@ -595,12 +592,7 @@ public class Launcher extends Activity {
             if ("RESOLUTION".equals(o.key) && v == null) {
                 String hh = config.get("NX_HANDHELD");
                 if ("0".equals(hh)) v = "1080p";
-                else {
-                    String r = config.get("resolution");
-                    if (r != null && r.contains("360")) v = "360p";
-                    else if (r != null && r.contains("480")) v = "480p";
-                    else v = "720p";
-                }
+                else v = "720p";
             }
             for (int k = 0; v != null && k < o.values.length; k++)
                 if (o.values[k].equals(v)) o.pick = k;
@@ -948,6 +940,21 @@ public class Launcher extends Activity {
             } catch (Exception e) {
                 sb.append("logcat capture error: ").append(e.getMessage()).append('\n');
             }
+            // Keep the short general log and request a separate runtime-only tail.
+            // Touch events and launcher messages otherwise displace game timings.
+            sb.append("\n=== NVN / GPU ===\n");
+            try {
+                Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
+                        .redirectErrorStream(true).start();
+                try (BufferedReader br = new BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
+                    for (String line; (line = br.readLine()) != null; )
+                        if (line.contains("nvn/vk:") || line.contains("gpu busy:") ||
+                                line.contains("gpu time feed:") || line.contains("nier: resolution"))
+                            sb.append(line).append('\n');
+                }
+            } catch (Exception e) {
+                sb.append("runtime log error: ").append(e.getMessage()).append('\n');
+            }
             File nxLog = new File(dataDir(), "nx.log");
             if (nxLog.canRead()) {
                 sb.append("\n=== nx.log").append(nxLog.length() > LOG_TAIL ? " (its last MB)" : "").append(" ===\n");
@@ -1052,17 +1059,8 @@ public class Launcher extends Activity {
         load();
         for (Option o : options) config.put(o.key, o.values[o.pick]);
         final String res = config.get("RESOLUTION");
-        if ("360p".equals(res)) {
-            config.put("NX_HANDHELD", "1");
-            config.put("resolution", "360p");
-            config.put("NX_RENDER_RES", "360p");
-            config.put("NX_RES", "360p");
-        } else if ("480p".equals(res)) {
-            config.put("NX_HANDHELD", "1");
-            config.put("resolution", "480p");
-            config.put("NX_RENDER_RES", "480p");
-            config.put("NX_RES", "480p");
-        } else if ("1080p".equals(res)) {
+        config.put("NX_NIER_MIN_SCALE", "1.0");
+        if ("1080p".equals(res)) {
             config.put("NX_HANDHELD", "0");
             config.put("resolution", "1080p");
             config.put("NX_RENDER_RES", "1080p");

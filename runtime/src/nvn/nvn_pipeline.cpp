@@ -23,6 +23,11 @@
 #include <unordered_map>
 
 #include "nvn_pipeline.h"
+#include "nvn_shaders.h"
+#include "nvn_warm_scan.h"
+#if defined(__ANDROID__) && __ANDROID_API__ >= 23
+#include <android/trace.h>
+#endif
 #include "nvn_ultrawide.h"
 #include "platform.h"
 
@@ -360,7 +365,14 @@ thread_local bool t_worker = false;
 VkPipeline compile(PipeBuild& b) {
     VkPipeline p = VK_NULL_HANDLE;
     const uint64_t t0 = plat::monotonic_ns();
+#if defined(__ANDROID__) && __ANDROID_API__ >= 23
+    const bool tracing = ATrace_isEnabled();
+    if (tracing) ATrace_beginSection(t_worker ? "NVN compile worker" : "NVN compile replay");
+#endif
     VkResult made = p_vkCreateGraphicsPipelines(vk_device(), b.cache, 1, &b.ci, nullptr, &p);
+#if defined(__ANDROID__) && __ANDROID_API__ >= 23
+    if (tracing) ATrace_endSection();
+#endif
     note_pipeline_created(plat::monotonic_ns() - t0, t_worker);
     if (made != VK_SUCCESS) {
         log("nvn/vk: pipeline for %s + %s failed", b.vs_hash.c_str(), b.fs_hash.c_str());
@@ -554,7 +566,14 @@ VkPipeline pipeline_for(const PipelineKey& canon, const ProgramLayout& layout, b
         if (t->state.load() != 2) {
             if (async_skip()) return *pending = true, VK_NULL_HANDLE;
             const uint64_t t0 = plat::monotonic_ns();
+#if defined(__ANDROID__) && __ANDROID_API__ >= 23
+            const bool tracing = ATrace_isEnabled();
+            if (tracing) ATrace_beginSection("NVN pipeline wait");
+#endif
             t->wait();
+#if defined(__ANDROID__) && __ANDROID_API__ >= 23
+            if (tracing) ATrace_endSection();
+#endif
             note_pipeline_waited(plat::monotonic_ns() - t0);
         }
         g_canon.emplace(ck, t->pipeline);
@@ -627,7 +646,7 @@ void pipeline_warm_step() {
         return !(e && e[0] == '0') && pool().threads > 0;
     }();
     if (!on) return;
-    static size_t cursor = 0;
+    static WarmScan scan;
     static bool loaded = false;
     static std::vector<WarmRec> recs;
     static std::vector<bool> done;
@@ -639,17 +658,19 @@ void pipeline_warm_step() {
         remaining = recs.size();
         if (remaining) log("nvn/vk: prewarm: %zu pipelines from earlier sessions", remaining);
     }
-    if (!remaining) return;
+    if (!remaining || !scan.ready(shader_generation(), recs.size())) return;
     const uint64_t t0 = plat::monotonic_ns();
     constexpr uint64_t kBudgetNs = 1000000;  // replay-thread time per submit spent preparing builds
     for (size_t scanned = 0; scanned < std::min<size_t>(recs.size(), 64) && g_prewarm_inflight < 32; scanned++) {  // 64 lookups per submit: the shaders of other courses never load
         if (plat::monotonic_ns() - t0 > kBudgetNs) break;
-        size_t i = cursor++ % recs.size();
+        size_t i;
+        if (!scan.next(recs.size(), i)) break;
         if (done[i]) continue;
         WarmRec& r = recs[i];
         const ShaderInfo* vs = shader_by_hash(r.vs);
+        if (!vs) continue;
         const ShaderInfo* fs = r.fs[0] ? shader_by_hash(r.fs) : nullptr;
-        if (!vs || (r.fs[0] && !fs)) continue;  // the game has not loaded them yet
+        if (r.fs[0] && !fs) continue;  // the game has not loaded them yet
         done[i] = true, remaining--;
         PipelineKey key = r.key;
         key.vs = vs, key.fs = fs;
@@ -1165,9 +1186,12 @@ VkPipeline compute_pipeline(const ShaderInfo* cs, const ProgramLayout& layout) {
         sg.requiredSubgroupSize = 32;
         if (gpu_require_subgroup32()) ci.stage.pNext = &sg;
         ci.layout = layout.layout;
+        const uint64_t compute_start = plat::monotonic_ns();
         if (p_vkCreateComputePipelines(vk_device(), pipeline_cache(), 1, &ci, nullptr, &p) != VK_SUCCESS) {
             log("nvn/vk: compute pipeline for %s failed", cs->hash.c_str());
             p = VK_NULL_HANDLE;
+        } else {
+            note_pipeline_created(plat::monotonic_ns() - compute_start, false);
         }
     }
     return p;

@@ -24,6 +24,7 @@ namespace {
 VkPipelineCache g_cache = VK_NULL_HANDLE;
 bool g_tried = false;
 size_t g_saved_size = 0;
+std::atomic<bool> g_cache_dirty{false};
 std::string g_path;
 uint64_t g_alias = 0, g_modules = 0, g_module_ns = 0, g_astc = 0, g_astc_ns = 0;
 std::atomic<uint64_t> g_pipelines{0}, g_pipeline_ns{0}, g_worker_pipelines{0}, g_worker_ns{0};  // also counted from the compile worker threads
@@ -55,6 +56,7 @@ VkPipelineCache pipeline_cache() {
     ci.initialDataSize = data.size();
     ci.pInitialData = data.empty() ? nullptr : data.data();
     if (p_vkCreatePipelineCache(vk_device(), &ci, nullptr, &g_cache) != VK_SUCCESS) {
+        data.clear();
         ci.initialDataSize = 0, ci.pInitialData = nullptr;  // a cache the driver refuses: start empty
         p_vkCreatePipelineCache(vk_device(), &ci, nullptr, &g_cache);
     }
@@ -64,21 +66,38 @@ VkPipelineCache pipeline_cache() {
 }
 
 void pipeline_cache_save() {
-    if (!g_cache) return;
+    // Clear before querying so concurrent compiles still schedule another save.
+    if (!g_cache || !g_cache_dirty.exchange(false)) return;
     size_t n = 0;
-    if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, nullptr) != VK_SUCCESS || n <= g_saved_size) return;
+    if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, nullptr) != VK_SUCCESS) {
+        g_cache_dirty = true;
+        return;
+    }
+    if (n <= g_saved_size) return;
     std::vector<uint8_t> data(n);
-    if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, data.data()) != VK_SUCCESS) return;
+    if (p_vkGetPipelineCacheData(vk_device(), g_cache, &n, data.data()) != VK_SUCCESS) {
+        g_cache_dirty = true;
+        return;
+    }
     std::string tmp = g_path + ".tmp";
     if (FILE* f = plat::fopen_utf8(tmp, "wb")) {
         bool ok = std::fwrite(data.data(), 1, n, f) == n;
         ok = std::fclose(f) == 0 && ok;
-        std::remove(g_path.c_str());
-        if (ok && std::rename(tmp.c_str(), g_path.c_str()) == 0) g_saved_size = n;
+#ifdef _WIN32
+        if (ok) std::remove(g_path.c_str());
+#endif
+        // Android rename replaces the previous complete file atomically.
+        if (ok && std::rename(tmp.c_str(), g_path.c_str()) == 0) {
+            g_saved_size = n;
+            return;
+        }
+        std::remove(tmp.c_str());
     }
+    g_cache_dirty = true;
 }
 
 void note_pipeline_created(uint64_t ns, bool worker) {
+    g_cache_dirty.store(true, std::memory_order_relaxed);
     (worker ? g_worker_pipelines : g_pipelines)++, (worker ? g_worker_ns : g_pipeline_ns) += ns;
 }
 void note_pipeline_waited(uint64_t ns) { g_waited++, g_waited_ns += ns; }
