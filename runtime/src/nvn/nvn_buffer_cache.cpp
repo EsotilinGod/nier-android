@@ -85,15 +85,18 @@ struct {
     uint64_t unstable = 0;  // asked for, not stable yet: copied into the ring
 } g_stats_cache;
 
-bool on() {
-    static const bool v = [] {
-        const char* e = std::getenv("NX_BUFFER_CACHE");  // off until measured on the tablet
-        return e && e[0] == '1';
+// 2: large static geometry only. Avoid hashing per-draw uniforms and tiny buffers.
+int cache_mode() {
+    static const int mode = [] {
+        const char* e = std::getenv("NX_BUFFER_CACHE");
+        return e && e[0] == '2' ? 2 : e && e[0] == '1' ? 1 : 0;
     }();
-    return v;
+    return mode;
 }
+bool on() { return cache_mode() != 0; }
 
 uint64_t budget() {
+    if (cache_mode() == 2) return 64ull << 20;
     if (!g_budget) {
         long mb = std::getenv("NX_BUFFER_CACHE_MB") ? std::atol(std::getenv("NX_BUFFER_CACHE_MB")) : 128;
         g_budget = uint64_t(std::clamp(mb, 16l, 1024l)) << 20;
@@ -191,6 +194,8 @@ void cache_begin_submit() {
 
 bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, Upload& out) {
     if (!on() || !p || !size || padded > kMaxCopy || align > kAlign) return false;
+    if (cache_mode() == 2 &&
+        (size < 4096 || (g_upload_kind != kUploadVertex && g_upload_kind != kUploadIndex))) return false;
     const uint64_t t0 = plat::monotonic_ns();
     uint64_t h = hash_memory(p, size);  // whole 8-byte words: the last size % 8 bytes go in here
     for (uint64_t k = size & ~7ull; k < size; k++) h = (h ^ p[k]) * 0x100000001B3ull;
@@ -207,6 +212,7 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
                 if (said++ < 20) log("nvn: buffer cache: a hit differs from the guest bytes (%llu bytes at %p)",
                                      (unsigned long long)size, (const void*)p);
                 g_stats_cache.wrong++;
+                return false;  // use the ring instead of returning a known stale copy
             }
             e.serial = std::max(e.serial, serial), e.seen = g_submits;
             g_stats_cache.hits++, g_stats_cache.hit_bytes += padded;
@@ -219,7 +225,7 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
     // Not cached: a copy here only once the bytes stayed the same for kStableSeen submits in a row.
     Seen& seen = g_seen[p];
     if (seen.size == size && seen.hash == h && seen.submit + kSeenGap >= g_submits)
-        seen.count++;
+        seen.count += seen.submit != g_submits;
     else
         seen.count = 1;
     seen.size = size, seen.hash = h, seen.submit = g_submits;

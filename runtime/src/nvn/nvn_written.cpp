@@ -517,6 +517,13 @@ bool draw_inputs(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, const C
                     vs->hash.c_str());
         }
         if (ranged && from < end && end <= size && (from > 0 || end + 4096 < size) && !written_overlaps(p, size)) {
+            // A cache slot cannot guarantee offset >= from. Do not replace a
+            // trimmed ring upload with a second, potentially huge prefix allocation.
+            static const bool geometry_only = [] {
+                const char* mode = std::getenv("NX_BUFFER_CACHE");
+                return mode && mode[0] == '2';
+            }();
+            if (geometry_only && from) g_upload_kind = kUploadOther;
             Upload u = dedup_upload(p + from, end - from, (end - from + 15) & ~15ull, 16);
             if (u.offset >= from) {
                 u.offset -= from, u.ptr -= from;

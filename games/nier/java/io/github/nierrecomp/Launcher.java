@@ -366,6 +366,11 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"Nintendo (A a la derecha, B abajo)", "Xbox / PC (A abajo, B a la derecha)"},
                 new String[] {"Nintendo (A right, B down)", "Xbox / PC (A down, B right)"}, 0));
+        // Mode 2 caches only stable geometry. Mode 1 preserves the legacy full-cache option.
+        options.add(new Option("NX_BUFFER_CACHE", "Caché de geometría 3D (prueba)", "3D geometry cache (test)",
+                new String[] {"0", "2", "1"},
+                new String[] {"Desactivada", "Geometría (64 MB)", "Completa (experimental)"},
+                new String[] {"Off", "Geometry (64 MB)", "Full (experimental)"}, 1));
         options.add(new Option("NX_UPLOAD_RING_MB", "Buffer de carga GPU (Streaming)", "GPU upload buffer (Streaming)",
                 new String[] {"64", "96", "128"},
                 new String[] {"64 MB (Dispositivos 4-6 GB)", "96 MB (Recomendado)", "128 MB (Mapas grandes / 8 GB+ RAM)"},
@@ -949,6 +954,7 @@ public class Launcher extends Activity {
                 try (BufferedReader br = new BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
                     for (String line; (line = br.readLine()) != null; )
                         if (line.contains("nvn/vk:") || line.contains("gpu busy:") ||
+                                line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") ||
                                 line.contains("gpu time feed:") || line.contains("nier: resolution"))
                             sb.append(line).append('\n');
                 }

@@ -87,10 +87,16 @@ if (Test-Path $iconRes) {
 $linkArgs = @()
 if ($TestPackage) {
     $text = [System.IO.File]::ReadAllText($manifest) -replace 'android:label="([^"]*)"', 'android:label="$1 (NCE)"'
+    # Separate test keys on hosted runners cannot update an earlier APK.
+    $suffix = "nce"
+    if ($Game -eq "nier") {
+        $suffix = "nce2"
+        $text = $text.Replace(" (NCE)", " (Mali 2)").Replace("io.github.nierrecomp.logprovider", "io.github.nierrecomp.nce2.logprovider")
+    }
     $manifest = "$out\AndroidManifest.test.xml"
     [System.IO.File]::WriteAllText($manifest, $text)
     $package = ([regex]::Match($text, 'package="([^"]+)"')).Groups[1].Value
-    $linkArgs += @("--rename-manifest-package", "$package.nce")
+    $linkArgs += @("--rename-manifest-package", "${package}.$suffix")
 }
 & "$bt\aapt2.exe" link -o "$out\base.apk" -I $jar --manifest $manifest @linkArgs @resZips
 if ($LASTEXITCODE) { throw "aapt2 link failed" }
