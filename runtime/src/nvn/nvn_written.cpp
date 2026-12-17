@@ -20,6 +20,7 @@
 #endif
 
 #include "nvn_draw_state.h"
+#include "nvn_mali_tuning.h"
 #include "platform.h"
 
 namespace nx::nvn {
@@ -454,13 +455,7 @@ static bool fetched_range(bool indexed, const Cmd& c, uint64_t& lo, uint64_t& hi
     if (indexed) {
         const uint8_t* p = guest_bytes(c.a[0]);
         if (!p) return false;
-        uint32_t isz = index_size(c.mask), restart = isz == 1 ? 0xFF : isz == 2 ? 0xFFFF : 0xFFFFFFFFu;
-        uint32_t mn = UINT32_MAX, mx = 0;
-        for (uint32_t k = 0; k < count; k++) {
-            uint32_t v = isz == 1 ? p[k] : isz == 2 ? reinterpret_cast<const uint16_t*>(p)[k] : reinterpret_cast<const uint32_t*>(p)[k];
-            if (v == restart) continue;
-            mn = std::min(mn, v), mx = std::max(mx, v);
-        }
+        const auto [mn, mx] = tuning::index_range(p, count, index_size(c.mask));
         if (mn == UINT32_MAX || int64_t(mn) + c.i[1] < 0) return false;
         lo = uint64_t(int64_t(mn) + c.i[1]), hi = uint64_t(int64_t(mx) + c.i[1]);
     } else {

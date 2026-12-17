@@ -6,6 +6,8 @@ data_sources {
     ftrace_config {
       atrace_apps: "io.github.nierrecomp"
       atrace_apps: "io.github.nierrecomp.nce"
+      atrace_apps: "io.github.nierrecomp.nce2"
+      atrace_apps: "io.github.nierrecomp.nce3"
       ftrace_events: "sched/sched_switch"
       ftrace_events: "power/cpu_frequency"
     }

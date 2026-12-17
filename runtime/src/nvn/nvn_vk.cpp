@@ -634,6 +634,21 @@ void end_and_wait(VkSemaphore wait, VkSemaphore signal) {
     frame_times().encode_ns += t1 - t0, frame_times().fence_ns += plat::monotonic_ns() - t1;
 }
 
+// Intervals at the runtime's present boundary, not display scanout times.
+void note_present_interval() {
+    static uint64_t prev = 0, intervals[60];
+    static unsigned count = 0;
+    const uint64_t now = plat::monotonic_ns();
+    if (prev && now >= prev) intervals[count++] = now - prev;
+    prev = now;
+    if (count != 60) return;
+    std::sort(intervals, intervals + count);
+    log("nvn/vk: present intervals 60: median %.2f ms, p95 %.2f ms, max %.2f ms, >50 ms: %u",
+        (intervals[29] + intervals[30]) / 2e6, intervals[56] / 1e6, intervals[59] / 1e6,
+        unsigned(intervals + count - std::upper_bound(intervals, intervals + count, uint64_t(50000000))));
+    count = 0;
+}
+
 void log_timing(uint64_t frames) {
     auto ms = [&](uint64_t ns) { return double(ns) / 1e6 / double(frames); };
     static uint64_t last = 0;  // wall clock: the real frame rate
@@ -732,6 +747,7 @@ void present_headless(uint64_t texture) {
     GpuImage* src = image_of(texture);  // made here if new, as before (the targets rendered into it share it, #44)
     static uint64_t presents = 0;
     presents++;
+    note_present_interval();
     if (presents % (presents < 300 ? 60 : 300) == 0) draw_log_stats();
     if (presents % 60 == 0) log_timing(60), gpu_profile_log(60);
     if (presents % 300 == 0) zero_draws_log();
@@ -829,6 +845,7 @@ void gpu_present(uint64_t texture, const int32_t* crop, uint64_t origin_ns) {
     if (!drawn) transition(g_cb, dst, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     static uint64_t presents = 0;
     presents++;
+    note_present_interval();
     if (presents % (presents < 300 ? 60 : 300) == 0) draw_log_stats();
     if (presents % 60 == 0) log_timing(60), gpu_profile_log(60);
     if (presents % 300 == 0) zero_draws_log();

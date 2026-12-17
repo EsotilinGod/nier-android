@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "nvn_vk.h"
+#include "nvn_mali_tuning.h"
 #include "platform.h"
 
 namespace nx::nvn {
@@ -142,6 +143,9 @@ uint64_t g_ring_size = 0, g_head = 0, g_tail = 0, g_begin = 0;
 VkBuffer g_spill_buf = VK_NULL_HANDLE;
 uint8_t* g_spill_ptr = nullptr;
 uint64_t g_spill_size = 0, g_spill_used = 0;
+uint64_t g_spill_reserved = 0, g_spill_peak = 0, g_spill_payload = 0;
+uint64_t g_spill_new = 0, g_spill_hits = 0, g_pass_cuts = 0;
+bool g_allow_cut = true;
 
 // Images of destroyed textures, with the serial of the last submit that may still use them.
 std::mutex g_grave_lock;
@@ -473,6 +477,16 @@ void frame_init(VkCommandPool pool, uint32_t family, VkBuffer ring, uint8_t* rin
 #else
     g_chunk_draws = uint64_t(env_int("NX_SUBMIT_CHUNK_DRAWS"));
 #endif
+    g_allow_cut = !std::getenv("NX_CHUNK_IN_PASS") || env_int("NX_CHUNK_IN_PASS") > 0;
+#if defined(__ANDROID__)
+    // Profile 0 keeps upstream behaviour. Explicit developer flags take priority.
+    const int batch = env_int("NX_MALI_BATCH");
+    if (batch && !is_adreno_8xx()) {
+        if (!std::getenv("NX_SUBMIT_CHUNK_DRAWS") && (batch == 150 || batch == 300 || batch == 450))
+            g_chunk_draws = uint64_t(batch);
+        if (!std::getenv("NX_CHUNK_IN_PASS")) g_allow_cut = false;
+    }
+#endif
     if (g_chunk_draws) log("nvn/vk: submits queued in parts every %llu draws (NX_SUBMIT_CHUNK_DRAWS)",
                            (unsigned long long)g_chunk_draws);
     if (pipelined())
@@ -492,6 +506,7 @@ VkCommandBuffer frame_begin(bool replay) {
     s.pool_used = true;
     g_next = (g_next + 1) % g_slot_count;
     g_begin = g_head;
+    g_spill_reserved = 0;
     g_spill_buf = VK_NULL_HANDLE, g_spill_ptr = nullptr, g_spill_size = g_spill_used = 0;
     s.replay = replay, s.part = s.queued = s.waited = 0, s.split_part = -1, s.ok = true;
     s.begin_ns = plat::monotonic_ns();
@@ -544,8 +559,8 @@ VkCommandBuffer frame_chunk(VkCommandBuffer cb, uint64_t draws, bool pass_open) 
     // A pass is cut after twice the parts' draws. On a tiler a cut pass is stored and loaded again (P5R's 3D passes,
     // 250+ draws, on the Adreno 610: 65 ms of GPU per frame against 62), but the earlier start wins: 13.6 fps against
     // 13.0 cutting only between passes, 11.7 without parts. NX_CHUNK_IN_PASS=0: never inside a pass.
-    static const bool in_pass = !std::getenv("NX_CHUNK_IN_PASS") || env_int("NX_CHUNK_IN_PASS") > 0;
-    if (since < g_chunk_draws || (pass_open && (!in_pass || since < 2 * g_chunk_draws))) return cb;
+    if (!tuning::submit_chunk(since, g_chunk_draws, pass_open, g_allow_cut)) return cb;
+    if (pass_open) ++g_pass_cuts;
     g_stats.chunks++;
     return next_part(*s);
 }
@@ -642,6 +657,11 @@ uint64_t frame_ring_size() { return async_gpu() ? g_ring_size : 0; }
 
 void frame_log(uint64_t frames) {
     gpu_busy_log(frames);
+    log("nvn/vk: batches %llu draws, %llu pass cuts; spills %llu new, %llu reused, %.2f MiB/frame payload, %.1f MiB peak reserved/submit",
+        (unsigned long long)g_chunk_draws, (unsigned long long)g_pass_cuts,
+        (unsigned long long)g_spill_new, (unsigned long long)g_spill_hits,
+        double(g_spill_payload) / tuning::MiB / std::max<uint64_t>(1, frames), double(g_spill_peak) / tuning::MiB);
+    g_pass_cuts = g_spill_peak = g_spill_payload = g_spill_new = g_spill_hits = 0;
     if (uint64_t waits = g_game_waits.exchange(0))
         log("nvn/vk: the game's waits (syncs, finish, pool invalidate/finalize): %llu blocked, %.2f ms per frame",
             (unsigned long long)waits, double(g_game_wait_ns.exchange(0)) / 1e6 / double(frames));
@@ -692,17 +712,15 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
         uint64_t sat = (g_spill_used + al - 1) & ~(al - 1);
         if (g_spill_buf && sat + sz <= g_spill_size) {
             g_spill_used = sat + sz;
+            g_spill_payload += sz;
             return {g_spill_buf, sat, g_spill_ptr + sat};
         }
-#if defined(__ANDROID__)
-        // If this submit has already spilled >= 48 MB, avoid runaway VkDeviceMemory allocations
-        // that trigger Android's Low Memory Killer (LMK) or GPU driver out-of-memory.
-        static const uint64_t kMaxSpillBytes = 48ull << 20;
-        if (g_spill_size && (g_head - g_begin) > (frame_ring_size() + kMaxSpillBytes)) {
-            return {};
-        }
-#endif
-        uint64_t cap = std::max<uint64_t>((sz + al + 0xFFFFFull) & ~0xFFFFFull, 16ull << 20);
+        const uint64_t cap = tuning::spill_size(sz, g_spill_reserved);
+        auto account = [&](uint64_t bytes) {
+            g_spill_reserved += bytes;
+            g_spill_payload += sz;
+            g_spill_peak = std::max(g_spill_peak, g_spill_reserved);
+        };
         StagingEntry reused{};
         {
             std::lock_guard lk(g_grave_lock);
@@ -711,6 +729,18 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
                 if (g_staging_pool[i].cap >= cap &&
                     (best == SIZE_MAX || g_staging_pool[i].cap < g_staging_pool[best].cap)) {
                     best = i;
+                }
+            }
+            // Pipelined retirement may finish before the periodic pool sweep.
+            // Reuse only entries whose submit fence and write-backs have completed.
+            if (best == SIZE_MAX) {
+                const uint64_t done = g_completed.load();
+                for (auto& e : g_staging) {
+                    if (e.reusable && e.serial <= done && e.cap >= cap) {
+                        e.serial = g_submitted + 1;
+                        reused = e;
+                        break;
+                    }
                 }
             }
             if (best != SIZE_MAX) {
@@ -723,8 +753,8 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
         }
         if (reused.ptr) {
             g_spill_buf = reused.buffer, g_spill_ptr = reused.ptr, g_spill_size = reused.cap, g_spill_used = sz;
-            log("nvn/vk: upload ring full (%llu MB in this submit): reused %llu MB spill buffer",
-                (unsigned long long)((g_head - g_begin) >> 20), (unsigned long long)(reused.cap >> 20));
+            ++g_spill_hits;
+            account(reused.cap);
             return {g_spill_buf, 0, g_spill_ptr};
         }
         VkDevice d = vk_device();
@@ -753,8 +783,8 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
         }
         g_staging_count++, g_staging_bytes += cap;
         g_spill_buf = buffer, g_spill_ptr = static_cast<uint8_t*>(p), g_spill_size = cap, g_spill_used = sz;
-        log("nvn/vk: upload ring full (%llu MB in this submit): spilled %llu MB",
-            (unsigned long long)((g_head - g_begin) >> 20), (unsigned long long)(cap >> 20));
+        ++g_spill_new;
+        account(cap);
         return {g_spill_buf, 0, g_spill_ptr};
     };
     if (g_spill_buf) {

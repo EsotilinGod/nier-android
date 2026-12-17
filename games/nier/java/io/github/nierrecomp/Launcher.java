@@ -371,10 +371,14 @@ public class Launcher extends Activity {
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría (64 MB)", "Completa (experimental)"},
                 new String[] {"Off", "Geometry (64 MB)", "Full (experimental)"}, 1));
+        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 3)", "Vulkan batches (Mali 3)",
+                new String[] {"0", "150", "300", "450"},
+                new String[] {"Original", "150 sin cortes", "300 sin cortes", "450 sin cortes"},
+                new String[] {"Original", "150 between passes", "300 between passes", "450 between passes"}, 2));
         options.add(new Option("NX_UPLOAD_RING_MB", "Buffer de carga GPU (Streaming)", "GPU upload buffer (Streaming)",
                 new String[] {"64", "96", "128"},
-                new String[] {"64 MB (Dispositivos 4-6 GB)", "96 MB (Recomendado)", "128 MB (Mapas grandes / 8 GB+ RAM)"},
-                new String[] {"64 MB (4-6 GB devices)", "96 MB (Recommended)", "128 MB (Large maps / 8 GB+ RAM)"}, 1));
+                new String[] {"64 MB (Dispositivos 4-6 GB)", "96 MB", "128 MB (Mapas grandes / 8 GB+ RAM)"},
+                new String[] {"64 MB (4-6 GB devices)", "96 MB", "128 MB (Large maps / 8 GB+ RAM)"}, 1));
         build();
     }
 
@@ -948,6 +952,11 @@ public class Launcher extends Activity {
             // Keep the short general log and request a separate runtime-only tail.
             // Touch events and launcher messages otherwise displace game timings.
             sb.append("\n=== NVN / GPU ===\n");
+            sb.append("Package: ").append(getPackageName()).append('\n');
+            Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
+            for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
+                    "NX_MALI_BATCH", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
                         .redirectErrorStream(true).start();
@@ -955,6 +964,7 @@ public class Launcher extends Activity {
                     for (String line; (line = br.readLine()) != null; )
                         if (line.contains("nvn/vk:") || line.contains("gpu busy:") ||
                                 line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") ||
+                                line.contains("nvn: descriptor sets:") || line.contains("nvn: draw state:") ||
                                 line.contains("gpu time feed:") || line.contains("nier: resolution"))
                             sb.append(line).append('\n');
                 }
