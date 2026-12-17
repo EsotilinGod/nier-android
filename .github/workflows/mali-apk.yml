@@ -1,0 +1,82 @@
+name: Mali ARM64 APK
+on:
+  push:
+    branches: [mali-optimization]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  translator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test prewarm scan
+        run: |
+          g++ -std=c++20 -Iruntime/src/nvn tests/nvn_warm_scan_test.cpp -o warm-test
+          ./warm-test
+      - name: Build Android shader translator
+        run: |
+          mkdir -p private/third_party/ryubing
+          curl -fLsS --retry 4 https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.tar.gz -o /tmp/ryubing.tar.gz
+          tar xzf /tmp/ryubing.tar.gz -C private/third_party/ryubing --strip-components=1
+          docker run --rm -v "$PWD:/src" -w /src mcr.microsoft.com/dotnet/sdk:10.0 sh games/nier/tools/build_harness_android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: translator-arm64
+          path: private/build/spirv_harness_android_nier/libspirvharness.so
+          if-no-files-found: error
+          retention-days: 1
+  apk:
+    needs: translator
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: translator-arm64
+          path: private/build/spirv_harness_android_nier
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK and native headers
+        shell: pwsh
+        run: |
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          if ($LASTEXITCODE) { throw "SDK install failed" }
+          New-Item -ItemType Directory -Force private/third_party | Out-Null
+          curl.exe -fsSL --retry 3 https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.357.tar.gz -o vulkan.tar.gz
+          tar -xzf vulkan.tar.gz -C private/third_party
+          curl.exe -fsSL --retry 3 https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz -o opus.tar.gz
+          tar -xzf opus.tar.gz -C private/third_party
+          if (!(Test-Path private/third_party/opus-1.5.2/CMakeLists.txt)) { throw "Missing Opus" }
+          if (!(Test-Path private/third_party/Vulkan-Headers-1.4.357/include/vulkan/vulkan.h)) { throw "Missing Vulkan headers" }
+          New-Item -ItemType Directory -Force "$HOME\.android" | Out-Null
+          if (!(Test-Path "$HOME\.android\debug.keystore")) {
+            keytool -genkeypair -keystore "$HOME\.android\debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          }
+      - name: Build and verify separate test package
+        shell: pwsh
+        run: |
+          $env:VULKAN_SDK = "$PWD\private\third_party\Vulkan-Headers-1.4.357"
+          $env:CMAKE_BUILD_PARALLEL_LEVEL = "3"
+          & .\android\build_apk.ps1 -Game nier -Nce -TestPackage -Release
+          $apk = "private\nier\apk_nce\nier.apk"
+          & "$env:ANDROID_HOME\build-tools\35.0.0\apksigner.bat" verify --verbose $apk
+          if ($LASTEXITCODE) { throw "Invalid signature" }
+          Copy-Item $apk nier-mali-arm64.apk
+          Get-FileHash nier-mali-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nier-mali-arm64
+          path: nier-mali-arm64.apk
+          if-no-files-found: error
+          retention-days: 14
