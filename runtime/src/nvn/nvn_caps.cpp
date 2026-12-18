@@ -7,6 +7,7 @@
 #include <string>
 
 #include "nvn_vk.h"
+#include "mali10.h"
 
 namespace nx::nvn {
 
@@ -27,6 +28,20 @@ bool extension_present(const std::vector<VkExtensionProperties>& extensions, con
 const VideoImportCaps& video_import_caps() { return g_video_caps; }
 
 void log_device_caps(VkPhysicalDevice physical, const std::vector<VkExtensionProperties>& extensions) {
+    if (std::getenv("NX_MALI_GEOMETRY")) {
+        VkPhysicalDeviceProperties props{};
+        p_vkGetPhysicalDeviceProperties(physical, &props);
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        if (props.apiVersion >= VK_API_VERSION_1_2 || extension_present(extensions, "VK_KHR_driver_properties")) {
+            VkPhysicalDeviceProperties2 details{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            details.pNext = &driver;
+            p_vkGetPhysicalDeviceProperties2(physical, &details);
+        }
+        mali10::driverInfo = driver.driverInfo;
+        log("nvn: mali10: active GPU=%s driverName=%s driverInfo=%s version=%08x malisx2=%s",
+            props.deviceName, driver.driverName, driver.driverInfo, props.driverVersion,
+            std::strstr(driver.driverInfo, "malisx2") ? "yes" : driver.driverInfo[0] ? "unconfirmed" : "unknown");
+    }
     static const char* const wanted[] = {
         "VK_KHR_push_descriptor",          "VK_EXT_descriptor_buffer",        "VK_KHR_descriptor_update_template",
         "VK_EXT_graphics_pipeline_library", "VK_EXT_robustness2",              "VK_EXT_extended_dynamic_state",

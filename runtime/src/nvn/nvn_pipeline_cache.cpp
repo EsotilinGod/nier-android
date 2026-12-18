@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "nvn_pipeline.h"
+#include "mali10.h"
 #include "nvn_vk.h"
 #include "platform.h"
 
@@ -43,13 +44,18 @@ VkPipelineCache pipeline_cache() {
     p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
     char name[64];
     std::snprintf(name, sizeof name, "/pipelines_%04x_%04x.bin", p.vendorID, p.deviceID);
-    g_path = plat::data_root() + name;
+    const bool separate = std::getenv("NX_MALI_GEOMETRY") != nullptr;
+    g_path = plat::data_root() + (separate ? mali10::cacheFile(p.vendorID, p.deviceID,
+        p.driverVersion, p.pipelineCacheUUID, mali10::driverInfo) : std::string(name));
     std::vector<uint8_t> data;
     if (FILE* f = plat::fopen_utf8(g_path, "rb")) {
         plat::fseek64(f, 0, SEEK_END);
         int64_t n = plat::ftell64(f);
         plat::fseek64(f, 0, SEEK_SET);
-        if (n > 0) data.resize(size_t(n)), data.resize(std::fread(data.data(), 1, data.size(), f));
+        if (n > 0 && n <= (512ll << 20)) {
+            data.resize(size_t(n));
+            if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
+        }
         std::fclose(f);
     }
     VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -89,6 +95,7 @@ void pipeline_cache_save() {
         // Android rename replaces the previous complete file atomically.
         if (ok && std::rename(tmp.c_str(), g_path.c_str()) == 0) {
             g_saved_size = n;
+            log("nvn: mali10: pipeline cache saved %zu bytes", n);
             return;
         }
         std::remove(tmp.c_str());
@@ -182,7 +189,14 @@ void creation_log(uint64_t frames) {
     g_prewarmed = g_waited = g_waited_ns = g_skipped = 0;
     g_pipelines = 0, g_pipeline_ns = 0, g_astc = g_astc_ns = 0;
     static uint64_t windows = 0;
-    if (++windows % 10 == 0) pipeline_cache_save(), warm_save();
+    ++windows;
+    // Save learned recipes promptly during loading. Keep binary snapshots less frequent.
+    const bool mali = std::getenv("NX_MALI_GEOMETRY") != nullptr;
+    if (mali && windows % 2 == 0) warm_save();
+    if (windows % 10 == 0 || (mali && windows == 2)) {
+        pipeline_cache_save();
+        if (!mali) warm_save();
+    }
 }
 
 }  // namespace nx::nvn

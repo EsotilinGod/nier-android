@@ -90,8 +90,8 @@ if ($TestPackage) {
     # Separate test keys on hosted runners cannot update an earlier APK.
     $suffix = "nce"
     if ($Game -eq "nier") {
-        $suffix = "nce9"
-        $text = $text.Replace(" (NCE)", " (Mali 9)").Replace("io.github.nierrecomp.logprovider", "io.github.nierrecomp.nce9.logprovider")
+        $suffix = "nce10"
+        $text = $text.Replace(" (NCE)", " (Mali 10)").Replace("io.github.nierrecomp.logprovider", "io.github.nierrecomp.nce10.logprovider")
     }
     $manifest = "$out\AndroidManifest.test.xml"
     [System.IO.File]::WriteAllText($manifest, $text)
@@ -111,6 +111,16 @@ foreach ($abi in $abiList) {
     foreach ($so in Get-ChildItem "$out\lib\$abi" -Filter *.so) {
         [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, $so.FullName, "lib/$abi/$($so.Name)", "Optimal") | Out-Null
     }
+}
+# Pin the official Android pack before including it. The launcher checks the ELF separately.
+if ($TestPackage -and $Game -eq "nier" -and $Nce) {
+    $pack = "$out\malisx2-0.7.2.zip"
+    curl.exe -fsSL --retry 3 https://github.com/bmdhacks/malisx2/releases/download/v0.7.2/malisx2-0.7.2-1a8e3cbe73.zip -o $pack
+    if ($LASTEXITCODE -ne 0 -or (Get-FileHash $pack -Algorithm SHA256).Hash -ne "640c148c25a77b4cf70e66f7a69cb4c731623b392b5307a035eae74482e62467") {
+        throw "MalisX2 download or SHA-256 verification failed"
+    }
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, $pack, "assets/malisx2.zip", "NoCompression") | Out-Null
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, "$root\android\malisx2-LICENSE.txt", "assets/malisx2-LICENSE.txt", "Optimal") | Out-Null
 }
 # Java of the game's own (games\<game>\java, e.g. Wonder's home screen): javac against android.jar, d8 to classes.dex.
 $java = "$root\games\$Game\java"

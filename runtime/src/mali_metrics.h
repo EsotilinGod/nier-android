@@ -23,7 +23,11 @@ public:
 
     void record(std::string_view line) {
         const bool present = line.find("nvn/vk: present intervals ") != line.npos;
-        if (!present && line.find("nvn: mali9: ") == line.npos && line.find("nvn/vk: per frame over ") == line.npos &&
+        const bool identity = line.find("nvn: mali10: active GPU=") != line.npos;
+        const bool diagnostics = identity || line.find("nvn: mali10:") != line.npos ||
+            line.find("nvn/vk: pipeline cache ") != line.npos || line.find("nvn/vk: prewarm:") != line.npos ||
+            line.find("pipelines sent to workers") != line.npos || line.find("gpu driver:") != line.npos;
+        if (!present && !diagnostics && line.find("nvn: mali9: ") == line.npos && line.find("nvn/vk: per frame over ") == line.npos &&
             line.find("gpu busy: ") == line.npos && line.find("nvn: buffer cache: ") == line.npos &&
             line.find("nvn: uploads copied ") == line.npos && line.find("nvn/vk: created over ") == line.npos)
             return;
@@ -32,7 +36,7 @@ public:
         pending += std::to_string(std::time(nullptr)) + " ";
         pending.append(line.data(), line.size() > 512 ? 512 : line.size());
         pending += '\n';
-        if (!present && pending.size() < 8192) return;
+        if (!identity && !present && pending.size() < 8192) return;
         FILE* file = std::fopen(path.c_str(), "ab");
         if (file) {
             if (std::fseek(file, 0, SEEK_END) == 0 && std::ftell(file) >= long(limit)) {
