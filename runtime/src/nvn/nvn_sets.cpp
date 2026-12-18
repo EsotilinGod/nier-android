@@ -333,6 +333,10 @@ CachedSet g_set_cache[kSetSlots];
 std::vector<SetWrite> g_set_arena;
 uint64_t g_set_generation = 1, g_set_hits = 0, g_set_misses = 0;
 uint32_t g_set_used = 0;
+// Stable pointers into the fixed table. Arena offsets survive vector growth.
+// Only valid within a submit, under the same GPU lock as resolve_sets.
+static const CachedSet* recent_sets[4]{};
+static uint64_t recent_hits = 0, full_reuse = 0;
 
 bool set_cache_on() {
     static const bool on = [] {
@@ -353,16 +357,18 @@ uint64_t handle_bits(H h) {
 void resolve_sets(const ProgramLayout& layout) {
     Descriptors& d = g_sets;
     // Bucket writes once, preserving the order used in each cache key.
-    uint64_t hashes[4];
+    static const bool recent = [] {
+        const char* v = std::getenv("NX_RECENT_SETS");
+        return !v || *v != '0';
+    }();
+    bool any_new = false;
     bool fresh[4] = {};
     for (uint32_t k = 0; k < 4; ++k) {
         d.keys[k].clear();
-        hashes[k] = handle_bits(layout.sets[k]) * 0x9E3779B97F4A7C15ull;
     }
     for (size_t i = 0; i < d.writes.size(); ++i) {
         const uint32_t k = d.set_index[i];
         if (k >= 4) continue;
-        uint64_t& h = hashes[k];
         const VkWriteDescriptorSet& w = d.writes[i];
         SetWrite e;
         e.binding = w.dstBinding, e.type = uint32_t(w.descriptorType);
@@ -371,15 +377,25 @@ void resolve_sets(const ProgramLayout& layout) {
         else if (w.pImageInfo)
             e.a = handle_bits(w.pImageInfo->imageView), e.b = handle_bits(w.pImageInfo->sampler),
             e.c = uint64_t(w.pImageInfo->imageLayout);
-        for (uint64_t v : {uint64_t(e.binding) << 32 | e.type, e.a, e.b, e.c})
-            h = (h ^ v) * 0x100000001B3ull, h ^= h >> 31;
         d.keys[k].push_back(e);
     }
     for (uint32_t k = 0; k < 4; ++k) {
         const auto& key = d.keys[k];
-        const uint64_t h = hashes[k];
         d.sets[k] = VK_NULL_HANDLE;
         if (key.empty()) continue;
+        const CachedSet* prev = recent_sets[k];
+        if (recent && prev && prev->generation == g_set_generation &&
+            prev->layout == layout.sets[k] && prev->n == key.size() &&
+            std::memcmp(&g_set_arena[prev->at], key.data(), key.size() * sizeof(SetWrite)) == 0) {
+            d.sets[k] = prev->set;
+            ++g_set_hits;
+            ++recent_hits;
+            continue;
+        }
+        uint64_t h = handle_bits(layout.sets[k]) * 0x9E3779B97F4A7C15ull;
+        for (const auto& e : key)
+            for (uint64_t v : {uint64_t(e.binding) << 32 | e.type, e.a, e.b, e.c})
+                h = (h ^ v) * 0x100000001B3ull, h ^= h >> 31;
         CachedSet* slot = nullptr;
         for (uint32_t probe = uint32_t(h >> 32);; probe++) {
             CachedSet& c = g_set_cache[probe & (kSetSlots - 1)];
@@ -389,6 +405,7 @@ void resolve_sets(const ProgramLayout& layout) {
             }
             if (c.hash == h && c.layout == layout.sets[k] && c.n == key.size() &&
                 std::memcmp(&g_set_arena[c.at], key.data(), key.size() * sizeof(SetWrite)) == 0) {
+                recent_sets[k] = &c;
                 d.sets[k] = c.set, g_set_hits++;
                 break;
             }
@@ -396,10 +413,17 @@ void resolve_sets(const ProgramLayout& layout) {
         if (d.sets[k]) continue;
         d.sets[k] = descriptor_set(layout.sets[k]), g_set_misses++;
         fresh[k] = d.sets[k] != VK_NULL_HANDLE;
+        any_new |= fresh[k];
         if (!d.sets[k] || g_set_used >= kSetSlots / 2) continue;
         *slot = {g_set_generation, h, layout.sets[k], uint32_t(g_set_arena.size()), uint32_t(key.size()), d.sets[k]};
         g_set_arena.insert(g_set_arena.end(), key.begin(), key.end());
+        recent_sets[k] = slot;
         g_set_used++;
+    }
+    if (!any_new) {
+        if (!d.writes.empty()) ++full_reuse;
+        d.writes.clear();
+        return;
     }
     size_t kept = 0;  // the writes of new sets only
     for (size_t i = 0; i < d.writes.size(); i++) {
@@ -787,12 +811,16 @@ bool draw_inputs_shared(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, 
 
 void sets_begin_submit() {
     handles_reset();
+    for (auto& slot : recent_sets) slot = nullptr;
     g_set_generation++, g_set_used = 0, g_set_arena.clear();
     if (g_constants_used) g_const_index.clear();
     g_support_used = g_constants_used = 0;
 }
 
 void sets_log() {
+    log("nvn/vk: recent sets %llu, fully reused groups %llu", (unsigned long long)recent_hits,
+        (unsigned long long)full_reuse);
+    recent_hits = full_reuse = 0;
     log("nvn/vk: descriptor calls avoided %llu, bindings omitted %llu", (unsigned long long)g_avoided, (unsigned long long)g_trimmed);
     g_trimmed = g_avoided = 0;
     log("nvn/vk: constants: %llu hits, %llu peak blocks, %llu fallback",

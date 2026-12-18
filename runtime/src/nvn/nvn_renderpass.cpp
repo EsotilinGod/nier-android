@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <functional>
 #include <vector>
 
 #include "nvn_vk.h"
@@ -30,10 +31,19 @@ struct FramebufferKey {
     VkRenderPass pass = VK_NULL_HANDLE;  // the compatible one
     VkImageView views[9] = {};
     uint32_t count = 0, width = 0, height = 0;
-    bool operator<(const FramebufferKey& o) const { return std::memcmp(this, &o, sizeof *this) < 0; }
+    // Never include struct padding in object identity.
+    bool operator<(const FramebufferKey& o) const {
+        if (pass != o.pass) return std::less<VkRenderPass>{}(pass, o.pass);
+        if (count != o.count) return count < o.count;
+        if (width != o.width) return width < o.width;
+        if (height != o.height) return height < o.height;
+        for (uint32_t i = 0; i < count; ++i)
+            if (views[i] != o.views[i]) return std::less<VkImageView>{}(views[i], o.views[i]);
+        return false;
+    }
 };
 std::map<FramebufferKey, VkFramebuffer> g_framebuffers;
-uint64_t g_framebuffers_made = 0;
+uint64_t g_framebuffers_made = 0, fb_hits = 0, fb_failed = 0;
 
 bool has_stencil(VkFormat f) {
     return f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_S8_UINT ||
@@ -98,7 +108,9 @@ VkRenderPass pass_for(uint32_t count, const VkFormat* colors, VkFormat depth, co
     }
     auto it = g_passes.find(k);
     if (it != g_passes.end()) return it->second;
-    return g_passes[k] = make_pass(k, count);
+    VkRenderPass pass = make_pass(k, count);
+    if (pass) g_passes.emplace(k, pass);
+    return pass;
 }
 
 }  // namespace
@@ -150,6 +162,7 @@ void begin_render_pass(VkCommandBuffer cb, uint32_t count, const VkFormat* forma
     VkFramebuffer fb = VK_NULL_HANDLE;
     if (auto it = g_framebuffers.find(fk); it != g_framebuffers.end()) {
         fb = it->second;
+        ++fb_hits;
     } else {
         VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fi.renderPass = fk.pass;
@@ -163,6 +176,7 @@ void begin_render_pass(VkCommandBuffer cb, uint32_t count, const VkFormat* forma
                 "%zu framebuffers kept",
                 int(r), n, extent.width, extent.height, int(fmt[0]), count > 1 ? int(fmt[1]) : 0,
                 count > 2 ? int(fmt[2]) : 0, count > 3 ? int(fmt[3]) : 0, int(depth_format), g_framebuffers.size());
+            ++fb_failed;
             fb = VK_NULL_HANDLE;
         }
         g_framebuffers_made++;
@@ -193,7 +207,8 @@ void forget_framebuffers(VkImageView view) {
 
 void render_pass_log() {
     if (render_pass_objects())
-        log("nvn/vk: %zu render passes, %zu framebuffers kept, %llu framebuffers made", g_passes.size(),
+        log("nvn/vk: framebuffer hits %llu, failures %llu, %zu render passes, %zu framebuffers kept, %llu framebuffers made", (unsigned long long)fb_hits,
+            (unsigned long long)fb_failed, g_passes.size(),
             g_framebuffers.size(), (unsigned long long)g_framebuffers_made);
 }
 
