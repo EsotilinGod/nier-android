@@ -48,6 +48,7 @@
 #include "kernel.h"
 #include "platform.h"
 #include "platform_android.h"
+#include "mali_metrics.h"
 #if NX_NCE
 #include "nce/nce.h"
 #endif
@@ -65,6 +66,8 @@ namespace nx::plat {
 namespace {
 android_app* g_app = nullptr;
 std::string g_root;
+MaliMetrics g_mali_metrics;
+std::atomic<bool> g_mali_logging{false};
 std::string g_internal_dir;  // ANativeActivity::internalDataPath (the imported GPU driver lives under it)
 std::atomic<ANativeWindow*> g_window{nullptr};
 std::atomic<uint64_t> g_window_gen{0};  // bumped for every new window
@@ -277,7 +280,10 @@ bool make_dirs(const std::string& path) {
     return !ec;
 }
 
-void log_line(const char* line) { __android_log_write(ANDROID_LOG_INFO, nx::game::kInfo.id, line); }
+void log_line(const char* line) {
+    __android_log_write(ANDROID_LOG_INFO, nx::game::kInfo.id, line);
+    if (g_mali_logging.load(std::memory_order_relaxed)) g_mali_metrics.record(line);
+}
 
 std::string data_root() { return g_root; }
 
@@ -774,6 +780,13 @@ extern "C" void android_main(android_app* app) {
     gpu_turbo();
     app->onAppCmd = on_cmd;
     app->onInputEvent = on_input;
+    const char* adaptive_geometry = std::getenv("NX_MALI_ADAPTIVE");
+    const char* mali_profile = std::getenv("NX_GPU_PROFILE");
+    if (adaptive_geometry && mali_profile && mali_profile[0] > '0' &&
+        app && app->activity && app->activity->externalDataPath) {
+        g_mali_metrics.start(app->activity->externalDataPath, adaptive_geometry[0] == '1');
+        g_mali_logging.store(true, std::memory_order_relaxed);
+    }
     // NX_SHOW_WHEN_LOCKED=1 (unattended test runs, tools/wonder_phone_course.sh): shown over the lock screen and turning
     // the screen on, as an alarm app; the phone itself stays locked.
     uint32_t flags = AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN;

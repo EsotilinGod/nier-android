@@ -378,6 +378,8 @@ public class Launcher extends Activity {
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría", "Completa (experimental)"},
                 new String[] {"Off", "Geometry", "Full (experimental)"}, 1));
+        options.add(new Option("NX_MALI_ADAPTIVE", "Detección de geometría variable", "Detect changing geometry",
+                new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_BUFFER_CACHE_MB", "Límite de caché de geometría", "Geometry cache limit",
                 new String[] {"64", "96", "128", "192"},
                 new String[] {"64 MiB", "96 MiB", "128 MiB", "192 MiB"},
@@ -386,7 +388,7 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"Predeterminada", "Preferir caché de CPU (prueba)"},
                 new String[] {"Default", "Prefer CPU cache (test)"}, 0));
-        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 7)", "Vulkan batches (Mali 7)",
+        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 8)", "Vulkan batches (Mali 8)",
                 new String[] {"0", "150", "300", "450"},
                 new String[] {"Original", "150 sin cortes", "300 sin cortes", "450 sin cortes"},
                 new String[] {"Original", "150 between passes", "300 between passes", "450 between passes"}, 1));
@@ -974,7 +976,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_MALI_ADAPTIVE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
@@ -989,6 +991,16 @@ public class Launcher extends Activity {
                 }
             } catch (Exception e) {
                 sb.append("runtime log error: ").append(e.getMessage()).append('\n');
+            }
+            File perfRoot = getExternalFilesDir(null);
+            if (perfRoot != null) {
+                for (String name : new String[]{"mali8.log.prev", "mali8.log"}) {
+                    File metrics = new File(perfRoot, name);
+                    if (!metrics.canRead()) continue;
+                    sb.append("\n=== ").append(name).append(" (persistent, may overlap logcat) ===\n");
+                    try { sb.append(tail(metrics, LOG_TAIL)); }
+                    catch (java.io.IOException ignored) { sb.append("Unavailable during rotation\n"); }
+                }
             }
             File nxLog = new File(dataDir(), "nx.log");
             if (nxLog.canRead()) {

@@ -57,6 +57,8 @@ struct Seen {
     uint64_t size = 0, hash = 0;
     uint32_t count = 0;
     uint64_t submit = 0;  // g_submits when last seen
+    uint64_t retry = 0;
+    uint32_t changes = 0;
 };
 std::unordered_map<const uint8_t*, Seen> g_seen;
 
@@ -87,6 +89,7 @@ uint64_t g_blocked[kClasses];
 
 struct {
     uint64_t hits = 0, hit_bytes = 0, misses = 0, miss_bytes = 0, hash_ns = 0, full = 0, evicted = 0, wrong = 0;
+    uint64_t dynamic_skips = 0, dynamic_bytes = 0;
     uint64_t bypass = 0, bypass_bytes = 0;
     uint64_t unstable = 0;  // asked for, not stable yet: copied into the ring
 } g_stats_cache;
@@ -235,6 +238,22 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
         g_stats_cache.bypass_bytes += size;
         return false;
     }
+    // A repeatedly rewritten range should use the ordinary ring. This is admission
+    // control only: an existing entry ALWAYS goes through the full hash below.
+    static const bool adaptive = [] {
+        const char* v = std::getenv("NX_MALI_ADAPTIVE");
+        return v && v[0] == '1';
+    }();
+    const bool watch = adaptive && cache_mode() == 2;
+    Seen* candidate = nullptr;
+    if (watch && it == g_entries.end()) {
+        candidate = &g_seen[p];
+        if (g_submits < candidate->retry) {
+            ++g_stats_cache.dynamic_skips;
+            g_stats_cache.dynamic_bytes += size;
+            return false;
+        }
+    }
     const uint64_t t0 = plat::monotonic_ns();
     uint64_t h = hash_memory(p, size);  // whole 8-byte words: the last size % 8 bytes go in here
     for (uint64_t k = size & ~7ull; k < size; k++) h = (h ^ p[k]) * 0x100000001B3ull;
@@ -262,11 +281,23 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
         g_entries.erase(it);
     }
     // Not cached: a copy here only once the bytes stayed the same for kStableSeen submits in a row.
-    Seen& seen = g_seen[p];
-    if (seen.size == size && seen.hash == h && seen.submit + kSeenGap >= g_submits)
+    Seen& seen = candidate ? *candidate : g_seen[p];
+    const bool recent = seen.count && seen.submit + kSeenGap >= g_submits;
+    if (recent && seen.size == size && seen.hash == h) {
         seen.count += seen.submit != g_submits;
-    else
+        seen.changes = 0;
+    } else {
+        // Two changes on separate submits, then bypass six submits. Reset
+        // stability so re-admission requires two fresh full hashes.
+        if (watch && recent && seen.submit != g_submits && ++seen.changes >= 2) {
+            seen.retry = g_submits + 7;
+            seen.count = seen.changes = 0;
+            seen.submit = g_submits;
+            return false;
+        }
+        if (!recent) seen.changes = 0;
         seen.count = 1;
+    }
     seen.size = size, seen.hash = h, seen.submit = g_submits;
     if (seen.count < kStableSeen) {
         g_stats_cache.unstable++;
@@ -301,6 +332,9 @@ void cache_log() {
             (unsigned long long)s.evicted,
             double(s.hash_ns) / 1e6, g_entries.size(), double(g_used) / (1 << 20), size_t(g_blocks.size() * kBlock >> 20),
             s.wrong ? "; HITS THAT DIFFER (NX_BUFFER_CACHE_VERIFY)" : "");
+    if (s.dynamic_skips)
+        log("nvn: buffer cache: dynamic bypass %llu hashes (%.1f MB), fresh ring copies",
+            (unsigned long long)s.dynamic_skips, double(s.dynamic_bytes) / 1e6);
     if (s.bypass)
         log("nvn: buffer cache: %llu hashes skipped (%.1f MB), budget %llu MiB",
             (unsigned long long)s.bypass, double(s.bypass_bytes) / 1e6, (unsigned long long)(budget() >> 20));

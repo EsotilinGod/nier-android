@@ -36,6 +36,7 @@ code += src[src.index("uint32_t size_class("):src.index("}  // namespace nx::nvn
 code += r"""
 int main(){
     setenv("NX_BUFFER_CACHE","2",1);
+    setenv("NX_MALI_ADAPTIVE","1",1);
     setenv("NX_BUFFER_CACHE_MB","32",1);
     assert(budget()==2*kBlock);
     std::vector<uint8_t> a(4099,3), b(4099,4);
@@ -78,6 +79,21 @@ int main(){
     done=serial;
     cache_begin_submit();
     assert(g_retired.empty() && g_used==0);
+    // A changing byte in the middle never qualifies as a reusable upload.
+    std::vector<uint8_t> moving(4099,7);
+    auto initial = hashes;
+    for(int i=0;i<9;++i){
+        cache_begin_submit();
+        moving[2011]++;
+        assert(!take(moving));
+    }
+    assert(hashes==initial+3 && g_stats_cache.dynamic_skips==6);
+    cache_begin_submit();
+    assert(!take(moving));
+    cache_begin_submit();
+    assert(take(moving) && !memcmp(u.ptr,moving.data(),moving.size()));
+    moving[123]++;
+    assert(!take(moving));
     for(auto& block:g_blocks) delete[] block.ptr;
 }
 """
