@@ -326,23 +326,20 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"Desactivada", "Activada"},
                 new String[] {"Off", "On"}, 0));
-        options.add(new Option("GRAPHICS", "Gráficos", "Graphics", new String[] {"low", "medium", "high", "extreme"},
-                new String[] {"Bajos", "Medios", "Altos", "Extreme"}, new String[] {"Low", "Medium", "High", "Extreme"}, 3));
+        options.add(new Option("GRAPHICS", "Gráficos", "Graphics", new String[] {"low", "medium", "high"},
+                new String[] {"Bajos", "Medios", "Altos"}, new String[] {"Low", "Medium", "High"}, 0));
         options.add(new Option("NX_FPS_CAP", "Fotogramas por segundo", "Frame rate", new String[] {"30", "60"},
                 new String[] {"30 fps", "60 fps (experimental)"}, new String[] {"30 fps", "60 fps (experimental)"}, 0));
-        options.add(new Option("NX_MALI_FX", "Destellos 3D (experimental)", "3D flashes (experimental)",
-                new String[] {"1", "2", "4"}, new String[] {"Original", "50%", "25%"},
-                new String[] {"Original", "50%", "25%"}, 2));
         options.add(new Option("NX_SHADOWS", "Sombras", "Shadows", new String[] {"0", "1"},
-                new String[] {"Desactivadas", "Activadas"}, new String[] {"Off", "On"}, 0));
+                new String[] {"Desactivadas", "Activadas"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_GPU_PROFILE", "Medir tiempo de GPU", "Measure GPU time",
                 new String[] {"0", "3"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 0));
         // Experimental: the runtime's heuristic (draws into mip levels above 0) was made on P5R, so it may take other
-        // effects with the bloom. Default off on Mali 5.
+        // effects with the bloom. Bloom stays on unless the player turns it off.
         options.add(new Option("NX_DISABLE_BLOOM", "Bloom (experimental)", "Bloom (experimental)",
                 new String[] {"0", "1"},
                 new String[] {"Activado (normal)", "Desactivado"},
-                new String[] {"On (normal)", "Off"}, 1));
+                new String[] {"On (normal)", "Off"}, 0));
         options.add(new Option("NX_SHOW_FPS", "Contador de FPS", "FPS counter", new String[] {"0", "1"},
                 new String[] {"Desactivado", "Activado"}, new String[] {"Off", "On"}, 0));
         options.add(new Option("NX_TOUCH_SHOW", "Controles táctiles", "On-screen controls", new String[] {"1", "0"},
@@ -605,6 +602,10 @@ public class Launcher extends Activity {
         }
         for (Option o : options) {
             String v = config.get(o.key);
+            if (config.containsKey("NX_MALI_FX")) {
+                if ("NX_SHADOWS".equals(o.key)) v = "1";
+                if ("NX_DISABLE_BLOOM".equals(o.key)) v = "0";
+            }
             if ("RESOLUTION".equals(o.key) && v == null) {
                 String hh = config.get("NX_HANDHELD");
                 if ("0".equals(hh)) v = "1080p";
@@ -962,7 +963,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_MALI_FX", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
@@ -1080,6 +1081,7 @@ public class Launcher extends Activity {
         dataDir().mkdirs();
         if (!dataDir().isDirectory()) return;
         load();
+        config.remove("NX_MALI_FX");
         for (Option o : options) config.put(o.key, o.values[o.pick]);
         final String res = config.get("RESOLUTION");
         config.put("NX_NIER_MIN_SCALE", "1.0");
@@ -1097,8 +1099,7 @@ public class Launcher extends Activity {
         for (String k : new String[] {"RENDER_SCALE", "NX_ANISO_MAX", "NX_LOD_BIAS",
                 "NX_INPUT_SCRIPT", "NX_INPUT", "NX_INPUT_RECORD"}) config.remove(k);
         final String preset = config.get("GRAPHICS");
-        if ("extreme".equals(preset)) config.put("NX_LOD_BIAS", "1.5");
-        else if ("low".equals(preset)) config.put("NX_LOD_BIAS", "1");
+        if ("low".equals(preset)) config.put("NX_LOD_BIAS", "1");
         else if ("medium".equals(preset)) config.put("NX_LOD_BIAS", "0.5");
         writeConfig(new File(dataDir(), "config.txt"), config);
     }

@@ -72,6 +72,7 @@ VkExtent2D g_pass_extent{};
 // at each submit, on another command buffer, and when something else binds a pipeline there (the masked clear's
 // fullscreen draw, nvn_mask_clear.cpp). NX_DRAW_SLOW: forgotten before every draw.
 struct Bound {
+    BoundDescriptors descriptors;
     VkCommandBuffer cb = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t vertex_set = 0;  // bit s: binding s holds vertex[s]
@@ -588,33 +589,10 @@ bool live_ui_draw(const Targets& t) {
     return t0 && t0->width >= 1280 && t0->format == 0x25 && t.depth && g_state.depth.depth_test;
 }
 
-static uint64_t fx_removed = 0, fx_batches = 0, shadow_skips = 0;
-
-// Heuristic for additive, depth-tested quad bursts. Keep alpha-blended UI,
-// stencil, depth writers, MRTs and indirect commands intact.
-static uint32_t mali_instances(const Targets& t, bool indexed, uint32_t mode, const Cmd& c) {
-    const uint32_t n = uint32_t(std::max(1, c.i[3]));
-    static const int divisor = [] {
-        const char* v = std::getenv("NX_MALI_FX");
-        return v && *v == '4' ? 4 : v && *v == '2' ? 2 : 1;
-    }();
-    if (divisor == 1 || n < 8 || g_draw_from_indirect || !t.depth || t.color_count != 1 ||
-        !g_state.depth.depth_test || g_state.depth.depth_write || g_state.depth.stencil_test ||
-        !g_state.color.blend_enable[0]) return n;
-    const auto& b = g_state.blend[0];
-    const int vertices = c.i[indexed ? 0 : 1];
-    if (b.dst_rgb != 2 || b.eq_rgb != 1 || (b.src_rgb != 2 && b.src_rgb != 5) ||
-        !((mode == 4 && vertices == 6) || (mode == 5 && vertices == 4))) return n;
-    const uint32_t kept = (n + divisor - 1) / divisor;
-    fx_removed += n - kept;
-    ++fx_batches;
-    return kept;
-}
-
 bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c) {
     g_stats.total++;
     if (g_state.rasterizer_discard || !g_state.render_enable) return false;  // nothing reaches the targets
-    if (shadow_draw_skipped(t)) { ++shadow_skips; return false; }
+    if (shadow_draw_skipped(t)) return false;
     if (bloom_draw_skipped(t)) return false;
     static thread_local std::vector<const ShaderInfo*> combined;
     const auto* shaders = bound_graphics_shaders(combined);
@@ -896,7 +874,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     } else {
         g_state_kept++;
     }
-    bind_sets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout);
+    bind_sets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, &g_bound.descriptors);
 
     // The vertex buffers resolved above, plus the zero stream (binding 15).
     bind_vertices(cb, in, zero_stream());
@@ -952,7 +930,6 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     vp.y += vp.height, vp.height = -vp.height;
     set_dynamic(cb, vp, sc);
 
-    const uint32_t mali_count = mali_instances(t, indexed, mode, c);
     trace_skin(indexed, c, vs, fs);
     if (indexed) {
         uint32_t count = uint32_t(c.i[0]);
@@ -968,8 +945,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         const int32_t oq = occlusion_query_begin(cb);  // P5R's occlusion culling (nvn_occlusion.cpp)
         if (g_indirect_gpu)
             p_vkCmdDrawIndexedIndirect(cb, g_indirect_record.buffer, g_indirect_record.offset, 1, 20);
-        else if (!occlusion_draw(cb, true, count, mali_count, 0, c.i[1], uint32_t(c.i[2])))
-            p_vkCmdDrawIndexed(cb, count, mali_count, 0, c.i[1], uint32_t(c.i[2]));
+        else if (!occlusion_draw(cb, true, count, uint32_t(std::max(1, c.i[3])), 0, c.i[1], uint32_t(c.i[2])))
+            p_vkCmdDrawIndexed(cb, count, uint32_t(std::max(1, c.i[3])), 0, c.i[1], uint32_t(c.i[2]));
         occlusion_query_end(cb, oq);
         if (q) zero_draws_end(cb);
     } else {
@@ -978,8 +955,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         const uint32_t vcount = exp_draw && exp3d == 2 ? std::min(uint32_t(c.i[1]), 3u) : uint32_t(c.i[1]);
         if (g_indirect_gpu)
             p_vkCmdDrawIndirect(cb, g_indirect_record.buffer, g_indirect_record.offset, 1, 16);
-        else if (!occlusion_draw(cb, false, vcount, mali_count, uint32_t(c.i[0]), 0, uint32_t(c.i[2])))
-            p_vkCmdDraw(cb, vcount, mali_count, uint32_t(c.i[0]), uint32_t(c.i[2]));
+        else if (!occlusion_draw(cb, false, vcount, uint32_t(std::max(1, c.i[3])), uint32_t(c.i[0]), 0, uint32_t(c.i[2])))
+            p_vkCmdDraw(cb, vcount, uint32_t(std::max(1, c.i[3])), uint32_t(c.i[0]), uint32_t(c.i[2]));
         occlusion_query_end(cb, oq);
         if (q) zero_draws_end(cb);
     }
@@ -1180,9 +1157,6 @@ void draw_begin_submit() {
 uint64_t recorded_draws();
 
 void draw_log_stats() {
-    log("nvn/vk: Mali5 shadow draws skipped %llu, additive batches reduced %llu, instances removed %llu",
-        (unsigned long long)shadow_skips, (unsigned long long)fx_batches, (unsigned long long)fx_removed);
-    shadow_skips = fx_batches = fx_removed = 0;
     log("nvn/vk: vertex bind calls avoided: %llu", (unsigned long long)g_vertex_calls_saved);
     g_vertex_calls_saved = 0;
     if (g_vertex_barriers) log("nvn passes: %llu vertex-read barriers (G4)", (unsigned long long)g_vertex_barriers);

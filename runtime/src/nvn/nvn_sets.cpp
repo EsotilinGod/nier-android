@@ -611,7 +611,8 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
 // A set with no binding in the layout is statically used by no shader, so nothing need be bound there: the runs of
 // sets build_sets allocated are bound, in ascending order (each bind leaves the lower sets, bound with this same
 // layout, undisturbed).
-void bind_sets(VkCommandBuffer cb, VkPipelineBindPoint point, const ProgramLayout& layout) {
+static uint64_t g_trimmed = 0, g_avoided = 0;
+void bind_sets(VkCommandBuffer cb, VkPipelineBindPoint point, const ProgramLayout& layout, BoundDescriptors* bound) {
     Descriptors& d = g_sets;
     if (set_cache_on()) resolve_sets(layout);
     if (!d.writes.empty()) p_vkUpdateDescriptorSets(vk_device(), uint32_t(d.writes.size()), d.writes.data(), 0, nullptr);
@@ -626,6 +627,28 @@ void bind_sets(VkCommandBuffer cb, VkPipelineBindPoint point, const ProgramLayou
         p_vkCmdBindDescriptorSets(cb, point, layout.layout, 0, 4, d.sets, noff, offsets);
         return;
     }
+    // Only compare sets within one command buffer and exactly the same pipeline layout.
+    // Dynamic offsets are part of set 0's binding even when the handle stays the same.
+    uint32_t dirty = 15;
+    if (bound) {
+        if (bound->layout != layout.layout) {
+            *bound = BoundDescriptors{};
+            bound->layout = layout.layout;
+        }
+        for (uint32_t i = 0; i < 4; ++i) {
+            if (!d.sets[i]) continue;
+            if (bound->sets[i] == d.sets[i] &&
+                (i || (bound->count == noff && (!noff ||
+                    std::memcmp(bound->offsets, offsets, noff * sizeof(uint32_t)) == 0)))) {
+                dirty &= ~(1u << i);
+            }
+            bound->sets[i] = d.sets[i];
+        }
+        if (d.sets[0] && (dirty & 1)) {
+            bound->count = noff;
+            if (noff) std::memcpy(bound->offsets, offsets, noff * sizeof(uint32_t));
+        }
+    }
     for (uint32_t k = 0; k < 4;) {
         if (!d.sets[k]) {
             k++, g_sets_skipped++;
@@ -633,9 +656,17 @@ void bind_sets(VkCommandBuffer cb, VkPipelineBindPoint point, const ProgramLayou
         }
         uint32_t n = 1;
         while (k + n < 4 && d.sets[k + n]) n++;
+        // Trim only the edges to avoid splitting one driver call into several.
+        const uint32_t end = k + n;
+        while (k < end && !(dirty & (1u << k))) ++k;
+        uint32_t last = end;
+        while (last > k && !(dirty & (1u << (last - 1)))) --last;
+        g_trimmed += n - (last - k);
+        if (k == last) { ++g_avoided; k = end; continue; }
+        n = last - k;
         p_vkCmdBindDescriptorSets(cb, point, layout.layout, k, n, d.sets + k, k == 0 ? noff : 0, offsets);
         if (gpu_profile_on()) gpu_profile_count(2);
-        k += n;
+        k = end;
     }
 }
 
@@ -762,6 +793,8 @@ void sets_begin_submit() {
 }
 
 void sets_log() {
+    log("nvn/vk: descriptor calls avoided %llu, bindings omitted %llu", (unsigned long long)g_avoided, (unsigned long long)g_trimmed);
+    g_trimmed = g_avoided = 0;
     log("nvn/vk: constants: %llu hits, %llu peak blocks, %llu fallback",
         (unsigned long long)g_const_hits, (unsigned long long)g_const_peak, (unsigned long long)g_const_fallback);
     g_const_hits = g_const_peak = g_const_fallback = 0;
