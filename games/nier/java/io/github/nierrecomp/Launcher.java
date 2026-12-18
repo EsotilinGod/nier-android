@@ -378,7 +378,15 @@ public class Launcher extends Activity {
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría", "Completa (experimental)"},
                 new String[] {"Off", "Geometry", "Full (experimental)"}, 1));
-        options.add(new Option("NX_MALI_GEOMETRY", "Reutilizar geometría e índices (Mali 9)", "Reuse geometry and indices (Mali 9)",
+        options.add(new Option("NX_OCCL", "Oclusión GPU (Mali 11)", "GPU occlusion (Mali 11)",
+                new String[] {"0","2"}, new String[] {"No","Agrupada (prueba)"},
+                new String[] {"Off","Grouped (test)"}, 1));
+        options.add(new Option("NX_MALI_STREAM", "Geometría incremental", "Incremental vertex uploads",
+                new String[] {"0","1"}, new String[] {"No","Sí"}, new String[] {"Off","On"}, 1));
+        options.add(new Option("NX_MALI_COPY_KB", "Copias en paralelo", "Parallel copies",
+                new String[] {"0","512","256"}, new String[] {"No","Desde 512 KiB","Desde 256 KiB"},
+                new String[] {"Off","From 512 KiB","From 256 KiB"}, 1));
+        options.add(new Option("NX_MALI_GEOMETRY", "Reutilizar geometría e índices (Mali 11)", "Reuse geometry and indices (Mali 11)",
                 new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_MALI_ADAPTIVE", "Detección de geometría variable", "Detect changing geometry",
                 new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
@@ -390,7 +398,7 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"Predeterminada", "Preferir caché de CPU (prueba)"},
                 new String[] {"Default", "Prefer CPU cache (test)"}, 0));
-        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 9)", "Vulkan batches (Mali 9)",
+        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 11)", "Vulkan batches (Mali 11)",
                 new String[] {"0", "150", "300", "450"},
                 new String[] {"Original", "150 sin cortes", "300 sin cortes", "450 sin cortes"},
                 new String[] {"Original", "150 between passes", "300 between passes", "450 between passes"}, 1));
@@ -565,6 +573,9 @@ public class Launcher extends Activity {
             }
         });
         root.addView(drvRow);
+        addRow(root, "MalisX2 0.7.2", t("Activar", "Enable"), new View.OnClickListener() {
+            @Override public void onClick(View v) { installMalisx2(); }
+        });
         showDriver();
 
         // Logs: logcat (the runtime's tag is the game id) and nx.log, into one text file in Download to send.
@@ -894,6 +905,43 @@ public class Launcher extends Activity {
         }
     }
 
+    void installMalisx2() {
+        File dir = driverDir();
+        File tmp = new File(dir, "malisx2.tmp");
+        File selection = new File(dir, "selection.tmp");
+        final String library = "libvulkan_malisx2.so";
+        try {
+            java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+            boolean found = false;
+            try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(getAssets().open("malisx2.zip"))) {
+                java.util.zip.ZipEntry e;
+                while ((e = zip.getNextEntry()) != null) {
+                    if (!e.isDirectory() && library.equals(new File(e.getName()).getName())) {
+                        copyDriverStream(new java.security.DigestInputStream(zip, sha), tmp);
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            StringBuilder digest = new StringBuilder();
+            for (byte value : sha.digest()) digest.append(String.format(Locale.ROOT, "%02x", value & 255));
+            if (!found || !"8abbc2361e5e0d19ac113a01cea8bb1bf8062e4b2aa6a1ea2387992b4ff9198f".equals(digest.toString()))
+                throw new java.io.IOException("MalisX2 SHA-256");
+            if (!tmp.setReadOnly()) throw new java.io.IOException("Driver permissions");
+            try (FileWriter w = new FileWriter(selection)) { w.write(library + "\n"); }
+            android.system.Os.rename(tmp.getPath(), new File(dir, library).getPath());
+            android.system.Os.rename(selection.getPath(), new File(dir, "active.txt").getPath());
+            showDriver();
+            tell("MalisX2 0.7.2", t("Cierra la aplicación por completo y vuelve a abrirla. Pulsa Quitar para volver al controlador del sistema.",
+                "Fully close and reopen the app. Tap Remove to restore the system driver."));
+        } catch (Exception error) {
+            tell(t("Error al activar MalisX2", "MalisX2 activation failed"), error.toString());
+        } finally {
+            tmp.delete();
+            selection.delete();
+        }
+    }
+
     void importDriver(Uri uri) {
         try {
             String picked = displayName(uri);
@@ -978,7 +1026,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_MALI_ADAPTIVE", "NX_MALI_GEOMETRY", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_MALI_ADAPTIVE", "NX_MALI_GEOMETRY", "NX_OCCL", "NX_MALI_STREAM", "NX_MALI_COPY_KB", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
@@ -986,7 +1034,7 @@ public class Launcher extends Activity {
                 try (BufferedReader br = new BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
                     for (String line; (line = br.readLine()) != null; )
                         if (line.contains("nvn/vk:") || line.contains("gpu busy:") ||
-                                line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") || line.contains("nvn: mali9:") ||
+                                line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") || line.contains("nvn: mali9:") || line.contains("nvn: mali11:") || line.contains("nvn: occlusion") ||
                                 line.contains("nvn: descriptor sets:") || line.contains("nvn: draw state:") ||
                                 line.contains("gpu time feed:") || line.contains("nier: resolution"))
                             sb.append(line).append('\n');
@@ -996,7 +1044,7 @@ public class Launcher extends Activity {
             }
             File perfRoot = getExternalFilesDir(null);
             if (perfRoot != null) {
-                for (String name : new String[]{"mali9.log.prev", "mali9.log"}) {
+                for (String name : new String[]{"mali11.log.prev", "mali11.log"}) {
                     File metrics = new File(perfRoot, name);
                     if (!metrics.canRead()) continue;
                     sb.append("\n=== ").append(name).append(" (persistent, may overlap logcat) ===\n");

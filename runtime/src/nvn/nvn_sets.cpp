@@ -504,7 +504,9 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
     };
     // The written ranges first (nvn_written.cpp): two bindings of one dispatch that meet get one copy, and bindings
     // that read what the dispatch writes see it, as on the GPU.
-    for (const ShaderInfo* s : shaders)
+    // Only compute stages can write storage in this pass.
+    for (const ShaderInfo* s : shaders) {
+        if (s->stage != ShaderStage::Compute) continue;
         for (const DescriptorBinding& b : s->refl.bindings) {
             const uint8_t* p;
             uint64_t size;
@@ -512,6 +514,7 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
                 p && size && !written_separate())
                 written_bind(cb, p, size, std::max<uint64_t>((size + 15) & ~15ull, 0x10000));
         }
+    }
     for (const ShaderInfo* s : shaders) {
         int st = api_stage(s->stage);
         for (const DescriptorBinding& b : s->refl.bindings) {

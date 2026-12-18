@@ -16,7 +16,7 @@ public:
     void start(const std::string& root, bool adaptive) {
         std::lock_guard<std::mutex> guard(mutex);
         if (root.empty()) return;
-        path = root + "/mali9.log";
+        path = root + "/mali11.log";
         pending = "\n--- session " + std::to_string(std::time(nullptr))
                 + " adaptive=" + (adaptive ? "1" : "0") + " ---\n";
     }
@@ -24,7 +24,8 @@ public:
     void record(std::string_view line) {
         const bool present = line.find("nvn/vk: present intervals ") != line.npos;
         const bool identity = line.find("nvn: mali10: active GPU=") != line.npos;
-        const bool diagnostics = identity || line.find("nvn: mali10:") != line.npos ||
+        const bool diagnostics = identity || line.find("nvn: mali11:") != line.npos ||
+            line.find("nvn: occlusion") != line.npos || line.find("nvn: mali10:") != line.npos ||
             line.find("nvn/vk: pipeline cache ") != line.npos || line.find("nvn/vk: prewarm:") != line.npos ||
             line.find("pipelines sent to workers") != line.npos || line.find("gpu driver:") != line.npos;
         if (!present && !diagnostics && line.find("nvn: mali9: ") == line.npos && line.find("nvn/vk: per frame over ") == line.npos &&

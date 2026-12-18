@@ -16,6 +16,7 @@
 #include "nvn_draw_state.h"
 #include "nvn_reuse.h"
 #include "nvn_mali_geometry.h"
+#include "mali11_stream.h"
 
 namespace nx::nvn {
 uint64_t hash_memory(const uint8_t* p, uint64_t size);  // nvn_sampler.cpp
@@ -28,6 +29,7 @@ namespace {
 struct Entry {
     uint64_t size = 0, padded = 0;
     Upload upload;
+    uint64_t capacity = 0; // nonzero only for reserved, unpadded vertex-ring copies
 };
 // By host address; several sizes of one address are rare, so the latest one is kept.
 std::map<const uint8_t*, Entry> g_copies;
@@ -135,6 +137,28 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
             return sub;
         }
     }
+    // Extend only an upload belonging to this submit. The original bytes
+    // are immutable, including any padding. Invalidations erase the entire
+    // entry; cross-submit cache entries never own writable tail space.
+    const bool growth = !off && g_upload_kind == kUploadVertex && !prefix &&
+        size == padded && align == 16 && e && e->size >= 32768 && e->size < size &&
+        e->size == e->padded && stream11::enabled() && async_gpu();
+    if (growth && e->capacity >= size && e->upload.ptr && e->upload.offset % align == 0) {
+        Entry extended = *e;
+        const uint64_t start = extended.size;
+        stream11::transfer(extended.upload.ptr + start, p + start, size - start, true, false);
+        extended.size = extended.padded = size;
+        auto& stored = g_copies[p];
+        stored = extended;
+        if (indexed_ranges) g_pages.add(uintptr_t(p), stored);
+        f = {p, g_generation, extended};
+        g_longest = std::max(g_longest, size);
+        g_saved += start;
+        g_copied += size - start;
+        stream11::stats.saved += start;
+        ++stream11::stats.appends;
+        return extended.upload;
+    }
     Upload u;
     if (geometry && prefix) g_trim_requests += size;
     if ((!prefix || geometry) && g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u, prefix)) {  // nvn_buffer_cache.cpp
@@ -143,24 +167,31 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
         auto& stored = g_copies[p];
         stored = {size, padded, u};
         if (indexed_ranges) g_pages.add(uintptr_t(p), stored);
-        f = {p, g_generation, {size, padded, u}};
+        f = {p, g_generation, stored};
         return u;
     }
-    u = upload_alloc(padded, align, prefix);
+    uint64_t capacity = growth ? stream11::capacity(padded) : padded;
+    u = upload_alloc(capacity, align, prefix);
+    if (!u.ptr && capacity > padded) {
+        capacity = padded;
+        u = upload_alloc(padded, align, prefix);
+    }
     if (!u.ptr) return {};
-    std::memcpy(u.ptr, p, size);
+    stream11::reserved += capacity - padded;
+    stream11::stats.extra += capacity - padded;
+    stream11::transfer(u.ptr, p, size, geometry, g_upload_kind == kUploadBlock);
     if (padded > size) std::memset(u.ptr + size, 0, padded - size);
     if (upload_stats_on()) count_copy(p, size);
     g_longest = std::max(g_longest, size);
     auto& stored = g_copies[p];
-    stored = {size, padded, u};
+    stored = {size, padded, u, capacity > padded ? capacity : 0};
     if (indexed_ranges) g_pages.add(uintptr_t(p), stored);
-    f = {p, g_generation, {size, padded, u}};
+    f = {p, g_generation, stored};
     g_copied += padded;
     return u;
 }
 
-void dedup_reset() { geometry::invalidate(); g_copies.clear(), g_generation++, g_longest = 0; }
+void dedup_reset() { stream11::reserved = 0; geometry::invalidate(); g_copies.clear(), g_generation++, g_longest = 0; }
 
 void dedup_invalidate(const uint8_t* p, uint64_t size) {
     geometry::invalidate();
@@ -200,6 +231,10 @@ std::array<uint8_t, 0x1000> driver_constants(ShaderStage stage, int st) {
 }
 
 void dedup_log() {
+    const auto& m = stream11::stats;
+    log("nvn: mali11: %llu vertex appends, %.2f MB avoided, %.2f MB reserved extra, %.2f MB parallel, %llu parallel blocks",
+        (unsigned long long)m.appends, m.saved / 1e6, m.extra / 1e6, m.parallel / 1e6, (unsigned long long)m.blocks);
+    stream11::stats = {};
     if (geometry::enabled()) {
         log("nvn: mali9: %llu slice hits (%.2f MB), %llu index scans reused (%.2f MB)",
             (unsigned long long)g_page_hits, double(g_page_bytes) / 1e6,

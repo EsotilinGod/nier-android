@@ -9,10 +9,12 @@ int main() {
     namespace fs = std::filesystem;
     char temp[] = "./mali-metrics-XXXXXX";
     assert(mkdtemp(temp));
-    auto path = fs::path(temp) / "mali9.log";
+    auto path = fs::path(temp) / "mali11.log";
     nx::plat::MaliMetrics metrics;
     metrics.start(temp, true);
     metrics.record("irrelevant input");
+    metrics.record("nvn: mali11: 128 vertex appends");
+    metrics.record("nvn: occlusion: 22 queries");
     metrics.record("nvn: mali10: active GPU=G615 driverInfo=v1.r44p1-malisx2.0.7.2");
     assert(fs::file_size(path)>0);
     metrics.record("nvn/vk: prewarm: 150 pipelines from earlier sessions");
@@ -27,6 +29,7 @@ int main() {
     assert(data.find("malisx2.0.7.2") != data.npos && data.find("150 pipelines") != data.npos);
     assert(data.find("15 fps") != data.npos && data.find("22 ms") != data.npos);
     assert(data.find("VK_EXT_external_memory_host=0") != data.npos);
+    assert(data.find("128 vertex appends")!=data.npos && data.find("22 queries")!=data.npos);
     assert(data.find("4 hashes") != data.npos);
     fs::resize_file(path, 524288);
     metrics.start(temp, false);

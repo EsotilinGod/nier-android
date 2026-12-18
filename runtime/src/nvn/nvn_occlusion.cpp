@@ -20,6 +20,7 @@
 
 #include "nvn_draw_state.h"
 #include "nvn_vk.h"
+#include "mali11_visibility.h"
 
 namespace nx::nvn {
 
@@ -44,12 +45,25 @@ struct {
     uint64_t visible = 0, hidden = 0;  // NX_OCCL_STATS=1: query results
 } g_stats_occl;
 
+vis11::Group g_group;
+uint64_t g_at_reset = 0;
+uint64_t g_depth = 0, g_query_depth[kQueries]{};
+bool g_color = false;
+uint64_t g_merged = 0, g_fallback = 0;
+bool grouped() {
+    static const bool v = [] {
+        const char* e = std::getenv("NX_OCCL");
+        return e && e[0] == '2';
+    }();
+    return v;
+}
+
 bool forced() { return std::getenv("NX_OCCL_FORCE") != nullptr; }
 
 bool on() {
     static const bool v = [] {
         const char* e = std::getenv("NX_OCCL");
-        bool want = e && e[0] == '1' && !forced();
+        bool want = e && (e[0] == '1' || grouped()) && !forced();
         // Not with NX_ZERO_DRAWS: its queries wrap every draw (two occlusion queries cannot be active at once).
         bool can = vk_indirect_count() && !zero_draws_on();
         log("nvn: occlusion culling %s", want && can ? "on the GPU (queries and indirect count draws)"
@@ -91,7 +105,19 @@ void copy_results(VkCommandBuffer cb) {
 
 }  // namespace
 
+void occlusion_target11(uint64_t depth, bool color) {
+    g_depth = depth;
+    g_color = color;
+}
+
+void occlusion_close11(VkCommandBuffer cb) {
+    const int32_t q = g_group.end();
+    if (q >= 0) p_vkCmdEndQuery(cb, g_pool, uint32_t(q));
+}
+
 void occlusion_begin_submit(VkCommandBuffer cb) {
+    g_group = {};
+    g_depth = 0;
     g_object = false, g_object_query = -1, g_object_draws = 0, g_conditional = -1;
     if (!on()) return;
     if (!g_pool) {
@@ -117,15 +143,26 @@ void occlusion_begin_submit(VkCommandBuffer cb) {
     g_reports.clear();
 }
 
-void occlusion_reset(VkCommandBuffer, const Cmd& c, const Targets& t) {
+void occlusion_reset(VkCommandBuffer cb, const Cmd& c, const Targets& t) {
     trace("reset", c, t);
+    if (c.n == 1) { occlusion_close11(cb); g_group = {}; g_at_reset = g_stats.total; }
     if (c.n == 1) g_object = true, g_object_query = -1, g_object_draws = 0;  // samples passed
 }
 
-void occlusion_report(VkCommandBuffer, const Cmd& c, const Targets& t) {
+void occlusion_report(VkCommandBuffer cb, const Cmd& c, const Targets& t) {
     if (c.n != 1) return;
     trace("report", c, t);
     if (!on()) return;
+    if (grouped()) {
+        occlusion_close11(cb);
+        const bool complete = g_object && g_stats.total - g_at_reset == g_group.draws;
+        const int32_t result = complete ? g_group.result() : -1;
+        if (result >= 0 && g_group.draws > 1) ++g_merged;
+        g_reports[c.a[0]] = result;
+        g_object = false;
+        g_group = {};
+        return;
+    }
     // One draw since the ResetCounter: its query. Otherwise unknown (drawn).
     const bool one = g_object && g_object_draws == 1 && g_object_query >= 0;
     if (g_object && g_object_draws > 1) g_stats_occl.several++;
@@ -158,6 +195,14 @@ void occlusion_render_enable() { g_conditional = -1; }  // SetRenderEnable ends 
 
 int32_t occlusion_query_begin(VkCommandBuffer cb) {
     if (!g_object || !g_pool) return -1;
+    if (grouped()) {
+        if (!g_group.begin(g_depth, g_used < kQueries ? int32_t(g_used) : -1)) return -1;
+        const uint32_t q = g_used++;
+        g_query_depth[q] = g_depth;
+        p_vkCmdBeginQuery(cb, g_pool, q, 0);
+        ++g_stats_occl.queries;
+        return -1; // closed by report, reset or pass end
+    }
     g_object_draws++;
     if (g_used >= kQueries) {
         g_stats_occl.used_up++;
@@ -177,6 +222,10 @@ void occlusion_query_end(VkCommandBuffer cb, int32_t q) {
 bool occlusion_draw(VkCommandBuffer cb, bool indexed, uint32_t count, uint32_t instances, uint32_t first,
                     int32_t vertex_offset, uint32_t first_instance) {
     if (g_conditional < 0 || uint32_t(g_conditional) >= g_result.size()) return false;
+    if (grouped() && !vis11::eligible(g_query_depth[g_conditional], g_depth, g_color)) {
+        ++g_fallback;
+        return false;
+    }
     if (first_instance && !vk_features().drawIndirectFirstInstance) return false;
     const Upload& r = g_result[size_t(g_conditional)];
     if (indexed) {
@@ -193,6 +242,9 @@ bool occlusion_draw(VkCommandBuffer cb, bool indexed, uint32_t count, uint32_t i
 }
 
 void occlusion_log() {
+    if (grouped()) log("nvn: mali11: %llu multi-draw reports, %llu target fallbacks, occlusion=%d",
+        (unsigned long long)g_merged, (unsigned long long)g_fallback, int(on() && g_pool));
+    g_merged = g_fallback = 0;
     auto& s = g_stats_occl;
     if (s.queries || s.conditional || s.unknown)
         log("nvn: occlusion: %llu queries, %llu conditional draws on their results, %llu drawn unknown, %llu copies, "

@@ -21,6 +21,8 @@
 namespace nx::nvn {
 
 using namespace nx::vk;
+void occlusion_close11(VkCommandBuffer cb);
+void occlusion_target11(uint64_t depth, bool color);
 
 // The replay state shared with nvn_draw_trace.cpp (nvn_draw_state.h).
 namespace replay {
@@ -951,6 +953,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     vp.y += vp.height, vp.height = -vp.height;
     set_dynamic(cb, vp, sc);
 
+    occlusion_target11(t.depth, g_pass_extent.width != g_pass_extent.height && t.color_count && t.colors[0]);
     trace_skin(indexed, c, vs, fs);
     if (indexed) {
         uint32_t count = uint32_t(c.i[0]);
@@ -1215,6 +1218,7 @@ void draw_log_stats() {
 
 void pass_end_only(VkCommandBuffer cb, int reason) {
     if (!g_rendering) return;
+    occlusion_close11(cb);
     g_pass_ends[reason & 7]++, trace_pass("end: reason", g_pass, uint32_t(reason), 0);
     if (g_render_pass)
         p_vkCmdEndRenderPass(cb);

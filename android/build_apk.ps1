@@ -90,8 +90,8 @@ if ($TestPackage) {
     # Separate test keys on hosted runners cannot update an earlier APK.
     $suffix = "nce"
     if ($Game -eq "nier") {
-        $suffix = "nce10"
-        $text = $text.Replace(" (NCE)", " (Mali 10)").Replace("io.github.nierrecomp.logprovider", "io.github.nierrecomp.nce10.logprovider")
+        $suffix = "nce11"
+        $text = $text.Replace(" (NCE)", " (Mali 11)").Replace("io.github.nierrecomp.logprovider", "io.github.nierrecomp.nce11.logprovider")
     }
     $manifest = "$out\AndroidManifest.test.xml"
     [System.IO.File]::WriteAllText($manifest, $text)

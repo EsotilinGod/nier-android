@@ -1,7 +1,7 @@
 name: Mali ARM64 APK
 on:
   push:
-    branches: [mali-native-renderer]
+    branches: [mali11-visibility]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,9 @@ jobs:
           ./geometry-test
           g++ -std=c++20 -O2 -pthread -Iruntime/src/nvn tests/mali10_test.cpp -o mali10-test
           ./mali10-test
+          g++ -std=c++20 -O2 -Iruntime/src/nvn tests/mali11_visibility_test.cpp -o visibility-test
+          ./visibility-test
+          python3 tests/mali11_stream_test.py
   translator:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -97,13 +100,13 @@ jobs:
           python -c "import io,hashlib,sys,zipfile; apk=zipfile.ZipFile(sys.argv[1]); z=zipfile.ZipFile(io.BytesIO(apk.read('assets/malisx2.zip'))); lib=next(p for p in z.namelist() if p.split('/')[-1]=='libvulkan_malisx2.so'); assert hashlib.sha256(z.read(lib)).hexdigest()=='8abbc2361e5e0d19ac113a01cea8bb1bf8062e4b2aa6a1ea2387992b4ff9198f'; assert apk.read('assets/malisx2-LICENSE.txt')" $apk
           if ($LASTEXITCODE) { throw "Packaged MalisX2 verification failed" }
           Copy-Item private/nier/apk_nce/malisx2-0.7.2.zip malisx2-0.7.2.zip
-          Copy-Item $apk nier-mali10-arm64.apk
-          Get-FileHash nier-mali10-arm64.apk
+          Copy-Item $apk nier-mali11-arm64.apk
+          Get-FileHash nier-mali11-arm64.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: nier-mali10-arm64
+          name: nier-mali11-arm64
           path: |
-            nier-mali10-arm64.apk
+            nier-mali11-arm64.apk
             malisx2-0.7.2.zip
             android/malisx2-LICENSE.txt
           if-no-files-found: error
