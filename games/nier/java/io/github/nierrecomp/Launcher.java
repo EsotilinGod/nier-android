@@ -376,13 +376,17 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_BUFFER_CACHE", "Caché de geometría 3D (prueba)", "3D geometry cache (test)",
                 new String[] {"0", "2", "1"},
-                new String[] {"Desactivada", "Geometría (64 MB)", "Completa (experimental)"},
-                new String[] {"Off", "Geometry (64 MB)", "Full (experimental)"}, 1));
+                new String[] {"Desactivada", "Geometría", "Completa (experimental)"},
+                new String[] {"Off", "Geometry", "Full (experimental)"}, 1));
+        options.add(new Option("NX_BUFFER_CACHE_MB", "Límite de caché de geometría", "Geometry cache limit",
+                new String[] {"64", "96", "128", "192"},
+                new String[] {"64 MiB", "96 MiB", "128 MiB", "192 MiB"},
+                new String[] {"64 MiB", "96 MiB", "128 MiB", "192 MiB"}, 2));
         options.add(new Option("NX_RING_CACHED", "Memoria de carga Vulkan", "Vulkan upload memory",
                 new String[] {"0", "1"},
                 new String[] {"Predeterminada", "Preferir caché de CPU (prueba)"},
                 new String[] {"Default", "Prefer CPU cache (test)"}, 0));
-        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 6)", "Vulkan batches (Mali 6)",
+        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 7)", "Vulkan batches (Mali 7)",
                 new String[] {"0", "150", "300", "450"},
                 new String[] {"Original", "150 sin cortes", "300 sin cortes", "450 sin cortes"},
                 new String[] {"Original", "150 between passes", "300 between passes", "450 between passes"}, 1));
@@ -970,7 +974,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")

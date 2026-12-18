@@ -79,9 +79,15 @@ std::vector<Retired> g_retired;
 uint64_t g_used = 0;     // bytes allocated
 uint64_t g_submits = 0;  // cache_begin_submit calls
 uint64_t g_budget = 0;
+bool g_allocation_failed = false;
+bool g_pressure = false;
+// After a failed allocation, no new space appears until cache_begin_submit.
+// Only skip new admissions with an equally strict or larger prefix.
+uint64_t g_blocked[kClasses];
 
 struct {
     uint64_t hits = 0, hit_bytes = 0, misses = 0, miss_bytes = 0, hash_ns = 0, full = 0, evicted = 0, wrong = 0;
+    uint64_t bypass = 0, bypass_bytes = 0;
     uint64_t unstable = 0;  // asked for, not stable yet: copied into the ring
 } g_stats_cache;
 
@@ -96,7 +102,6 @@ int cache_mode() {
 bool on() { return cache_mode() != 0; }
 
 uint64_t budget() {
-    if (cache_mode() == 2) return 64ull << 20;
     if (!g_budget) {
         long mb = std::getenv("NX_BUFFER_CACHE_MB") ? std::atol(std::getenv("NX_BUFFER_CACHE_MB")) : 128;
         g_budget = uint64_t(std::clamp(mb, 16l, 1024l)) << 20;
@@ -105,7 +110,7 @@ uint64_t budget() {
 }
 
 bool add_block() {
-    if ((g_blocks.size() + 1) * kBlock > budget()) return false;
+    if (g_allocation_failed || (g_blocks.size() + 1) * kBlock > budget()) return false;
     VkDevice d = vk_device();
     Block b;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -123,7 +128,7 @@ bool add_block() {
         p_vkDestroyBuffer(d, b.buffer, nullptr);
         if (b.memory) p_vkFreeMemory(d, b.memory, nullptr);
         log("nvn: buffer cache: no memory for another %llu MB block", (unsigned long long)(kBlock >> 20));
-        g_budget = g_blocks.size() * kBlock;  // no more tries
+        g_allocation_failed = true;  // no more tries
         return false;
     }
     b.ptr = static_cast<uint8_t*>(p);
@@ -144,9 +149,9 @@ void retire(const Entry& e) {
 }
 
 // Copies no submit bound lately, retired (their memory comes back once those submits are done).
-void evict_stale() {
+void evict_stale(uint64_t age) {
     for (auto it = g_entries.begin(); it != g_entries.end();)
-        if (it->second.seen + kStaleSubmits < g_submits) {
+        if (it->second.seen + age < g_submits) {
             retire(it->second);
             g_stats_cache.evicted++;
             it = g_entries.erase(it);
@@ -155,29 +160,36 @@ void evict_stale() {
         }
 }
 
-// A slot of class c: a freed one, else carved from the last block (a new block when it is full).
+// Search the tails of all blocks, including those skipped by a trimmed vertex range.
 bool alloc(uint32_t c, Slot& out, uint64_t prefix) {
-    if (!g_free[c].empty()) {
-        auto& slots = g_free[c];
-        // Bounded search, do not consume a slot that cannot accommodate vertex zero.
+    const uint64_t bytes = class_bytes(c);
+    for (uint32_t k = c; k < kClasses; ++k) {
+        auto& slots = g_free[k];
         for (size_t i = slots.size(); i && slots.size() - i < 8; --i) {
-            if (slots[i - 1].offset < prefix) continue;
-            out = slots[i - 1];
+            Slot slot = slots[i - 1];
+            if (slot.offset + class_bytes(k) - bytes < prefix) continue;
             slots[i - 1] = slots.back();
             slots.pop_back();
+            // Split a larger retired slot, keeping the upper half for prefix headroom.
+            for (uint32_t part = k; part > c; --part) {
+                g_free[part - 1].push_back(slot);
+                slot.offset += class_bytes(part - 1);
+            }
+            out = slot;
             return true;
         }
     }
-    const uint64_t bytes = class_bytes(c);
-    if (g_blocks.empty() || g_blocks.back().used + bytes > kBlock)
-        if (!add_block()) return false;
-    Block& b = g_blocks.back();
-    // Carve downwards. High offsets also work for trimmed geometry without
-    // reserving any extra bytes. Leave lower space for non-trimmed copies.
-    const uint64_t offset = kBlock - b.used - bytes;
-    if (offset < prefix) return false;
-    out = {uint32_t(g_blocks.size() - 1), offset};
-    b.used += bytes;
+    if (prefix > kBlock - bytes) return false;
+    for (size_t i = g_blocks.size(); i; --i) {
+        Block& block = g_blocks[i - 1];
+        if (kBlock - block.used < bytes + prefix) continue;
+        block.used += bytes;
+        out = {uint32_t(i - 1), kBlock - block.used};
+        return true;
+    }
+    if (!add_block()) return false;
+    g_blocks.back().used = bytes;
+    out = {uint32_t(g_blocks.size() - 1), kBlock - bytes};
     return true;
 }
 
@@ -186,6 +198,15 @@ bool alloc(uint32_t c, Slot& out, uint64_t prefix) {
 void cache_begin_submit() {
     if (!on()) return;
     const uint64_t done = async_gpu() ? frame_completed() : UINT64_MAX;  // synchronous: every submit was waited for
+    for (auto& limit : g_blocked) limit = UINT64_MAX;
+    ++g_submits;
+    // Retire cold entries under pressure. The serial check below still protects in-flight reads.
+    if (g_submits % 16 == 0 && g_pressure) {
+        evict_stale(30);
+        g_pressure = false;
+    } else if (g_submits % 64 == 0) {
+        evict_stale(kStaleSubmits);
+    }
     size_t kept = 0;
     for (const Retired& r : g_retired)
         if (r.serial <= done) {
@@ -195,8 +216,7 @@ void cache_begin_submit() {
             g_retired[kept++] = r;
         }
     g_retired.resize(kept);
-    if (++g_submits % 64 == 0) {
-        evict_stale();
+    if (g_submits % 64 == 0) {
         for (auto it = g_seen.begin(); it != g_seen.end();)  // candidates not seen lately
             it = it->second.submit + kStaleSubmits < g_submits ? g_seen.erase(it) : std::next(it);
     }
@@ -207,12 +227,19 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
     if (!on() || !p || !size || padded > kMaxCopy || align > kAlign) return false;
     if (cache_mode() == 2 &&
         (size < 4096 || (g_upload_kind != kUploadVertex && g_upload_kind != kUploadIndex))) return false;
+    const uint32_t cls = size_class(padded);
+    auto it = g_entries.find(p);
+    // A bypass always copies fresh guest bytes to the ring. Never skip validation of a hit.
+    if (it == g_entries.end() && (prefix >= g_blocked[cls] || prefix > kBlock - class_bytes(cls))) {
+        ++g_stats_cache.bypass;
+        g_stats_cache.bypass_bytes += size;
+        return false;
+    }
     const uint64_t t0 = plat::monotonic_ns();
     uint64_t h = hash_memory(p, size);  // whole 8-byte words: the last size % 8 bytes go in here
     for (uint64_t k = size & ~7ull; k < size; k++) h = (h ^ p[k]) * 0x100000001B3ull;
     g_stats_cache.hash_ns += plat::monotonic_ns() - t0;
     const uint64_t serial = frame_recording_serial();
-    auto it = g_entries.find(p);
     if (it != g_entries.end()) {
         Entry& e = it->second;
         if (e.size == size && e.padded == padded && e.hash == h) {
@@ -245,19 +272,20 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
         g_stats_cache.unstable++;
         return false;  // the ring
     }
-    const uint32_t c = size_class(padded);
     Slot slot;
-    if (c >= kClasses || !alloc(c, slot, prefix)) {
+    if (!alloc(cls, slot, prefix)) {
+        g_blocked[cls] = std::min(g_blocked[cls], prefix);
+        g_pressure = true;
         g_stats_cache.full++;
         return false;  // the ring then, as before
     }
     g_seen.erase(p);
-    g_used += class_bytes(c);
+    g_used += class_bytes(cls);
     uint8_t* dst = g_blocks[slot.block].ptr + slot.offset;
     frame_guest_read(p, size, kReadCache);
     std::memcpy(dst, p, size);
     if (padded > size) std::memset(dst + size, 0, padded - size);
-    g_entries[p] = {size, padded, h, slot.block, slot.offset, c, serial, g_submits};
+    g_entries[p] = {size, padded, h, slot.block, slot.offset, cls, serial, g_submits};
     g_stats_cache.misses++, g_stats_cache.miss_bytes += padded;
     out = {g_blocks[slot.block].buffer, slot.offset, dst};
     return true;
@@ -267,12 +295,15 @@ void cache_log() {
     auto& s = g_stats_cache;
     if (s.hits + s.misses + s.full + s.unstable)
         log("nvn: buffer cache: %llu hits (%.1f MB not copied), %llu copies (%.1f MB), %llu not stable, %llu full, "
-            "%llu evicted; hashing %.1f ms; %zu copies kept in %.1f of %zu MB%s",
+            "%llu evicted; hashing %.1f ms; %zu copies kept in %.1f of %zu MiB%s",
             (unsigned long long)s.hits, double(s.hit_bytes) / 1e6, (unsigned long long)s.misses,
             double(s.miss_bytes) / 1e6, (unsigned long long)s.unstable, (unsigned long long)s.full,
             (unsigned long long)s.evicted,
-            double(s.hash_ns) / 1e6, g_entries.size(), double(g_used) / 1e6, size_t(g_blocks.size() * kBlock >> 20),
+            double(s.hash_ns) / 1e6, g_entries.size(), double(g_used) / (1 << 20), size_t(g_blocks.size() * kBlock >> 20),
             s.wrong ? "; HITS THAT DIFFER (NX_BUFFER_CACHE_VERIFY)" : "");
+    if (s.bypass)
+        log("nvn: buffer cache: %llu hashes skipped (%.1f MB), budget %llu MiB",
+            (unsigned long long)s.bypass, double(s.bypass_bytes) / 1e6, (unsigned long long)(budget() >> 20));
     s = {};
 }
 
