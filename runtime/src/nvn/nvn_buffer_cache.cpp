@@ -156,17 +156,27 @@ void evict_stale() {
 }
 
 // A slot of class c: a freed one, else carved from the last block (a new block when it is full).
-bool alloc(uint32_t c, Slot& out) {
+bool alloc(uint32_t c, Slot& out, uint64_t prefix) {
     if (!g_free[c].empty()) {
-        out = g_free[c].back();
-        g_free[c].pop_back();
-        return true;
+        auto& slots = g_free[c];
+        // Bounded search, do not consume a slot that cannot accommodate vertex zero.
+        for (size_t i = slots.size(); i && slots.size() - i < 8; --i) {
+            if (slots[i - 1].offset < prefix) continue;
+            out = slots[i - 1];
+            slots[i - 1] = slots.back();
+            slots.pop_back();
+            return true;
+        }
     }
     const uint64_t bytes = class_bytes(c);
     if (g_blocks.empty() || g_blocks.back().used + bytes > kBlock)
         if (!add_block()) return false;
     Block& b = g_blocks.back();
-    out = {uint32_t(g_blocks.size() - 1), b.used};
+    // Carve downwards. High offsets also work for trimmed geometry without
+    // reserving any extra bytes. Leave lower space for non-trimmed copies.
+    const uint64_t offset = kBlock - b.used - bytes;
+    if (offset < prefix) return false;
+    out = {uint32_t(g_blocks.size() - 1), offset};
     b.used += bytes;
     return true;
 }
@@ -192,7 +202,8 @@ void cache_begin_submit() {
     }
 }
 
-bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, Upload& out) {
+bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, Upload& out, uint64_t prefix) {
+    if (prefix && (prefix >= kBlock || padded > kBlock - prefix)) return false;
     if (!on() || !p || !size || padded > kMaxCopy || align > kAlign) return false;
     if (cache_mode() == 2 &&
         (size < 4096 || (g_upload_kind != kUploadVertex && g_upload_kind != kUploadIndex))) return false;
@@ -205,6 +216,7 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
     if (it != g_entries.end()) {
         Entry& e = it->second;
         if (e.size == size && e.padded == padded && e.hash == h) {
+            if (e.offset < prefix) return false;
             // NX_BUFFER_CACHE_VERIFY=1: every hit compared with the guest bytes (slow: the copy is uncached memory).
             static const bool verify = std::getenv("NX_BUFFER_CACHE_VERIFY") != nullptr;
             if (verify && std::memcmp(g_blocks[e.block].ptr + e.offset, p, size) != 0) {
@@ -235,7 +247,7 @@ bool cache_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t ali
     }
     const uint32_t c = size_class(padded);
     Slot slot;
-    if (c >= kClasses || !alloc(c, slot)) {
+    if (c >= kClasses || !alloc(c, slot, prefix)) {
         g_stats_cache.full++;
         return false;  // the ring then, as before
     }

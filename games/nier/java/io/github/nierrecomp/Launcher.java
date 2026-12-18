@@ -367,6 +367,8 @@ public class Launcher extends Activity {
                 new String[] {"Nintendo (A a la derecha, B abajo)", "Xbox / PC (A abajo, B a la derecha)"},
                 new String[] {"Nintendo (A right, B down)", "Xbox / PC (A down, B right)"}, 0));
         // Mode 2 caches only stable geometry. Mode 1 preserves the legacy full-cache option.
+        options.add(new Option("NX_GEOMETRY_RANGES", "Reutilizar rangos de geometría", "Reuse geometry ranges",
+                new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_BUFFER_CACHE", "Caché de geometría 3D (prueba)", "3D geometry cache (test)",
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría (64 MB)", "Completa (experimental)"},
@@ -963,7 +965,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")

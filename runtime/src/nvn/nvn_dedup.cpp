@@ -31,6 +31,7 @@ struct Entry {
 // By host address; several sizes of one address are rare, so the latest one is kept.
 std::map<const uint8_t*, Entry> g_copies;
 uint64_t g_longest = 0;
+uint64_t g_subrange_bytes = 0, g_trim_bytes = 0, g_trim_requests = 0;
 uint64_t g_saved = 0, g_copied = 0;
 
 // In front of the map (a tree walk per bound buffer of every draw, and most are hits): a slot per address hash with a
@@ -98,8 +99,33 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
         g_saved += padded;
         return e->upload;
     }
+    static const bool ranges = [] {
+        const char* v = std::getenv("NX_GEOMETRY_RANGES");
+        return !v || v[0] != '0';
+    }();
+    const bool geometry = ranges && (g_upload_kind == kUploadVertex || g_upload_kind == kUploadIndex);
+    if (geometry && size >= 4096 && size == padded && !off) {
+        // Reuse a contained slice without adding an alias to g_copies. Invalidation
+        // removes the parent entry and therefore also invalidates every slice.
+        auto it = g_copies.upper_bound(p);
+        for (int tries = 0; it != g_copies.begin() && tries < 4; ++tries) {
+            --it;
+            const uint64_t delta = uintptr_t(p) - uintptr_t(it->first);
+            if (delta >= g_longest) break;
+            const Entry& parent = it->second;
+            Upload sub = parent.upload;
+            if (!sub.ptr || !reuse::covers(delta, parent.size, size, sub.offset, prefix, align)) continue;
+            sub.ptr += delta;
+            sub.offset += delta;
+            g_saved += size;
+            g_subrange_bytes += size;
+            return sub;
+        }
+    }
     Upload u;
-    if (!prefix && g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u)) {  // nvn_buffer_cache.cpp
+    if (geometry && prefix) g_trim_requests += size;
+    if ((!prefix || geometry) && g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u, prefix)) {  // nvn_buffer_cache.cpp
+        if (prefix) g_trim_bytes += size;
         g_longest = std::max(g_longest, size);
         g_copies[p] = {size, padded, u};
         f = {p, g_generation, {size, padded, u}};
@@ -156,6 +182,9 @@ std::array<uint8_t, 0x1000> driver_constants(ShaderStage stage, int st) {
 }
 
 void dedup_log() {
+    log("nvn: geometry ranges: %.2f MB subranges reused, %.2f of %.2f MB trimmed served by cache (including fills)",
+        double(g_subrange_bytes) / 1e6, double(g_trim_bytes) / 1e6, double(g_trim_requests) / 1e6);
+    g_subrange_bytes = g_trim_bytes = g_trim_requests = 0;
     if (g_copied + g_saved)
         log("nvn: uploads copied %.1f MB, reused %.1f MB", double(g_copied) / 1e6, double(g_saved) / 1e6);
     g_copied = g_saved = 0;

@@ -641,9 +641,29 @@ void note_present_interval() {
     static uint64_t prev = 0, intervals[60];
     static unsigned count = 0;
     const uint64_t now = plat::monotonic_ns();
-    if (prev && now >= prev) intervals[count++] = now - prev;
+    // Rolling 1800 presents (~60s at 30 fps), including stalls. Never silently
+    // discard pauses. Report actual times, not a claim of gameplay or scanout.
+    static uint64_t recent[1800]{}, total_ns = 0;
+    static unsigned next = 0, filled = 0;
+    if (prev && now >= prev) {
+        const uint64_t dt = now - prev;
+        intervals[count++] = dt;
+        total_ns -= recent[next];
+        recent[next] = dt;
+        total_ns += dt;
+        next = (next + 1) % 1800;
+        if (filled < 1800) ++filled;
+    }
     prev = now;
     if (count != 60) return;
+    if (filled == 1800 && total_ns && next % 300 == 0) {
+        static uint64_t sorted[1800];
+        std::copy_n(recent, 1800, sorted);
+        std::sort(sorted, sorted + 1800);
+        log("nvn/vk: last 1800 presents: %.2f fps, p95 %.2f ms, p99 %.2f ms, max %.2f ms, >50 ms: %u",
+            1800e9 / double(total_ns), sorted[1709] / 1e6, sorted[1781] / 1e6, sorted[1799] / 1e6,
+            unsigned(sorted + 1800 - std::upper_bound(sorted, sorted + 1800, uint64_t(50000000))));
+    }
     std::sort(intervals, intervals + count);
     log("nvn/vk: present intervals 60: median %.2f ms, p95 %.2f ms, max %.2f ms, >50 ms: %u",
         (intervals[29] + intervals[30]) / 2e6, intervals[56] / 1e6, intervals[59] / 1e6,

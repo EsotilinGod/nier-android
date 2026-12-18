@@ -5,6 +5,14 @@
 #include <cstring>
 
 namespace nx::nvn::reuse {
+// A trimmed vertex binding subtracts prefix from the final byte offset.
+// Never borrow padding, unaligned bytes or a range crossing the original copy.
+inline bool covers(uint64_t delta, uint64_t length, uint64_t requested,
+                   uint64_t offset, uint64_t prefix, uint64_t alignment) {
+    if (delta > length || requested > length - delta || delta > UINT64_MAX - offset) return false;
+    return offset + delta >= prefix && alignment && (offset + delta) % alignment == 0;
+}
+
 // Distances, not pointer subtraction across unrelated guest allocations.
 inline bool outside(uintptr_t start, uintptr_t query, uint64_t longest) {
     return start <= query && query - start >= longest;

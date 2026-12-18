@@ -233,6 +233,17 @@ if(ANDROID)
         target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden -fno-semantic-interposition -march=x86-64-v2 -ffp-contract=off)
     else()
         target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden -fno-semantic-interposition -march=armv8-a+crypto)
+        # Optimize only the Vulkan backend across translation units. Keep NCE
+        # assembly, hooks, guest math and the importer outside this LTO group.
+        option(NX_NVN_THINLTO "ThinLTO for the Android NieR Vulkan backend" ON)
+        if(NX_NVN_THINLTO AND NX_GAME STREQUAL "nier" AND NX_NCE AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            foreach(src IN LISTS NX_RUNTIME_SOURCES)
+                if(src MATCHES "^runtime/src/nvn/.*[.]cpp$")
+                    set_property(SOURCE "${src}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")
+                endif()
+            endforeach()
+            target_link_options(${NX_GAME} PRIVATE -flto=thin -Wl,--thinlto-jobs=2)
+        endif()
         # Custom GPU drivers (Turnip): libadrenotools opens a driver .so the user imported, in place of the system Vulkan
         # driver (platform_android.cpp). Its hook libraries (libhook_impl.so and the three *_hook.so) are packed in the
         # APK next to lib<game>.so (android/build_apk.ps1) and found through the app's nativeLibraryDir.

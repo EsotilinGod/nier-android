@@ -8,6 +8,12 @@
 using namespace nx::nvn::reuse;
 
 int main() {
+    assert(covers(256, 8192, 7936, 0, 256, 16));
+    assert(!covers(256, 8192, 7937, 0, 256, 16));
+    assert(!covers(256, 8192, 4096, 0, 512, 16));
+    assert(!covers(255, 8192, 4096, 0, 0, 16));
+    assert(!covers(16, 8192, 4096, UINT64_MAX - 1, 0, 16));
+    assert(!covers(8193, 8192, 1, 0, 0, 16));
     for (uint32_t m = 0; m <= 65535; ++m) {
         uint32_t emitted = 0, calls = 0, expected = 0;
         for (int i = 0; i < 16; ++i)
