@@ -101,7 +101,7 @@ void dispatch_call(VkCommandBuffer cb, const Cmd& c);
 namespace nx::nvn::replay {
 
 // nvn_dedup.cpp: one copy per submit of the same guest bytes (padded to `padded` with zeros).
-Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align);
+Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, uint64_t prefix = 0);
 // NX_UPLOAD_STATS=1: what the copies are (set by the callers around them) and how much of each is the same as the
 // last copy of that address and size (hashed: costs time).
 enum UploadKind : uint8_t { kUploadOther, kUploadVertex, kUploadIndex, kUploadBlock, kUploadKinds };

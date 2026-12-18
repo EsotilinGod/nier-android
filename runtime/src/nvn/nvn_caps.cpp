@@ -173,7 +173,11 @@ uint32_t upload_memory_type(uint32_t bits) {
                 return k;
             }
     }
-    return memory_type(bits, plain);
+    const uint32_t chosen = memory_type(bits, plain);
+    if (e && e[0] == '1') {
+        log("nvn/vk: cached upload memory unavailable, using type %u", chosen);
+    }
+    return chosen;
 }
 
 }  // namespace nx::nvn

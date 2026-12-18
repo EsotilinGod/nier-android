@@ -9,6 +9,7 @@
 #include <string>
 
 #include "nvn_draw_state.h"
+#include "nvn_reuse.h"
 #include "nvn_ultrawide.h"
 
 namespace nx::nvn::replay {
@@ -205,6 +206,8 @@ struct ConstantsBlock {
 constexpr size_t kBlocks = 32;  // more distinct ones in a submit: copied per draw, as before
 std::vector<std::unique_ptr<SupportBlock>> g_support;
 std::vector<std::unique_ptr<ConstantsBlock>> g_constants;
+reuse::ConstantsIndex g_const_index;
+uint64_t g_const_hits = 0, g_const_fallback = 0, g_const_peak = 0;
 size_t g_support_used = 0, g_constants_used = 0;
 
 const SupportBuffer* support_block(float width, float height, float scale) {
@@ -225,12 +228,19 @@ const uint8_t* constants_block(ShaderStage stage, int st) {
     if (stage == ShaderStage::Compute) return nullptr;  // its table also lists the uniform blocks; a few per frame
     int hw = stage == ShaderStage::Fragment ? 4 : 0;
     const Range* key = g_state.storage[st];
-    for (size_t k = 0; k < g_constants_used; k++)
-        if (g_constants[k]->hw == hw && std::memcmp(g_constants[k]->storage, key, sizeof g_constants[k]->storage) == 0)
-            return g_constants[k]->bytes.data();
-    if (g_constants_used == kBlocks) return nullptr;
+    const auto bucket = reuse::ConstantsIndex::bucket(hw, key, sizeof(ConstantsBlock::storage));
+    for (unsigned link = g_const_index.heads[bucket]; link; link = g_const_index.next[link - 1]) {
+        const auto& b = *g_constants[link - 1];
+        if (b.hw == hw && std::memcmp(b.storage, key, sizeof b.storage) == 0) {
+            ++g_const_hits;
+            return b.bytes.data();
+        }
+    }
+    if (g_constants_used == 256) { ++g_const_fallback; return nullptr; }
     if (g_constants_used == g_constants.size()) g_constants.push_back(std::make_unique<ConstantsBlock>());
+    g_const_index.add(bucket, unsigned(g_constants_used));
     ConstantsBlock& b = *g_constants[g_constants_used++];
+    g_const_peak = std::max<uint64_t>(g_const_peak, g_constants_used);
     b.hw = hw;
     std::memcpy(b.storage, key, sizeof b.storage);
     b.bytes = driver_constants(stage, st);
@@ -747,10 +757,14 @@ bool draw_inputs_shared(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, 
 void sets_begin_submit() {
     handles_reset();
     g_set_generation++, g_set_used = 0, g_set_arena.clear();
+    if (g_constants_used) g_const_index.clear();
     g_support_used = g_constants_used = 0;
 }
 
 void sets_log() {
+    log("nvn/vk: constants: %llu hits, %llu peak blocks, %llu fallback",
+        (unsigned long long)g_const_hits, (unsigned long long)g_const_peak, (unsigned long long)g_const_fallback);
+    g_const_hits = g_const_peak = g_const_fallback = 0;
     if (g_handle_hits + g_handle_misses + g_sets_skipped)
         log("nvn: texture handles: %llu from the submit's cache, %llu looked up; %llu empty descriptor sets skipped",
             (unsigned long long)g_handle_hits, (unsigned long long)g_handle_misses, (unsigned long long)g_sets_skipped);

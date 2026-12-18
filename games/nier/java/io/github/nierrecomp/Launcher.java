@@ -371,7 +371,11 @@ public class Launcher extends Activity {
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría (64 MB)", "Completa (experimental)"},
                 new String[] {"Off", "Geometry (64 MB)", "Full (experimental)"}, 1));
-        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 3)", "Vulkan batches (Mali 3)",
+        options.add(new Option("NX_RING_CACHED", "Memoria de carga Vulkan", "Vulkan upload memory",
+                new String[] {"0", "1"},
+                new String[] {"Predeterminada", "Preferir caché de CPU (prueba)"},
+                new String[] {"Default", "Prefer CPU cache (test)"}, 0));
+        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 4)", "Vulkan batches (Mali 4)",
                 new String[] {"0", "150", "300", "450"},
                 new String[] {"Original", "150 sin cortes", "300 sin cortes", "450 sin cortes"},
                 new String[] {"Original", "150 between passes", "300 between passes", "450 between passes"}, 2));
@@ -955,7 +959,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_MALI_BATCH", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")

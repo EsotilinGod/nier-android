@@ -51,6 +51,7 @@
 
 #include "nvn_vk.h"
 #include "nvn_mali_tuning.h"
+#include "nvn_reuse.h"
 #include "platform.h"
 
 namespace nx::nvn {
@@ -707,15 +708,16 @@ void frame_log(uint64_t frames) {
     g_stats = {};
 }
 
-Upload frame_upload_alloc(uint64_t size, uint64_t align) {
+Upload frame_upload_alloc(uint64_t size, uint64_t align, uint64_t prefix) {
     auto try_spill = [&](uint64_t sz, uint64_t al) -> Upload {
         uint64_t sat = (g_spill_used + al - 1) & ~(al - 1);
+        sat = std::max(sat, prefix);
         if (g_spill_buf && sat + sz <= g_spill_size) {
             g_spill_used = sat + sz;
             g_spill_payload += sz;
             return {g_spill_buf, sat, g_spill_ptr + sat};
         }
-        const uint64_t cap = tuning::spill_size(sz, g_spill_reserved);
+        const uint64_t cap = tuning::spill_size(prefix + sz, g_spill_reserved);
         auto account = [&](uint64_t bytes) {
             g_spill_reserved += bytes;
             g_spill_payload += sz;
@@ -752,10 +754,10 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
             }
         }
         if (reused.ptr) {
-            g_spill_buf = reused.buffer, g_spill_ptr = reused.ptr, g_spill_size = reused.cap, g_spill_used = sz;
+            g_spill_buf = reused.buffer, g_spill_ptr = reused.ptr, g_spill_size = reused.cap, g_spill_used = prefix + sz;
             ++g_spill_hits;
             account(reused.cap);
-            return {g_spill_buf, 0, g_spill_ptr};
+            return {g_spill_buf, prefix, g_spill_ptr + prefix};
         }
         VkDevice d = vk_device();
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -782,16 +784,17 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align) {
             g_staging.push_back({g_submitted + 1, buffer, memory, static_cast<uint8_t*>(p), cap, true});
         }
         g_staging_count++, g_staging_bytes += cap;
-        g_spill_buf = buffer, g_spill_ptr = static_cast<uint8_t*>(p), g_spill_size = cap, g_spill_used = sz;
+        g_spill_buf = buffer, g_spill_ptr = static_cast<uint8_t*>(p), g_spill_size = cap, g_spill_used = prefix + sz;
         ++g_spill_new;
         account(cap);
-        return {g_spill_buf, 0, g_spill_ptr};
+        return {g_spill_buf, prefix, g_spill_ptr + prefix};
     };
+    if (prefix && prefix + size > g_ring_size) return try_spill(size, align);
     if (g_spill_buf) {
         if (Upload u = try_spill(size, align); u.buffer) return u;
     }
     uint64_t at = (g_head + align - 1) & ~(align - 1);
-    if (at % g_ring_size + size > g_ring_size) at += g_ring_size - at % g_ring_size;  // never split: the next lap
+    at = reuse::ring_start(at, size, g_ring_size, prefix);
     while (at + size > g_tail + g_ring_size)  // the oldest submits' data is still read: wait for them
         if (!retire_oldest()) {
             if (Upload u = try_spill(size, align); u.buffer) return u;

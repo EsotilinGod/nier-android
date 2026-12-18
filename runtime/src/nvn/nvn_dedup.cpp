@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "nvn_draw_state.h"
+#include "nvn_reuse.h"
 
 namespace nx::nvn {
 uint64_t hash_memory(const uint8_t* p, uint64_t size);  // nvn_sampler.cpp
@@ -29,6 +30,7 @@ struct Entry {
 };
 // By host address; several sizes of one address are rare, so the latest one is kept.
 std::map<const uint8_t*, Entry> g_copies;
+uint64_t g_longest = 0;
 uint64_t g_saved = 0, g_copied = 0;
 
 // In front of the map (a tree walk per bound buffer of every draw, and most are hits): a slot per address hash with a
@@ -76,9 +78,9 @@ void count_copy(const uint8_t* p, uint64_t size) {
 
 UploadKind g_upload_kind = kUploadOther;
 
-Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align) {
+Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, uint64_t prefix) {
     if (!p || !size) {
-        Upload u = upload_alloc(padded, align);
+        Upload u = upload_alloc(padded, align, prefix);
         std::memset(u.ptr, 0, padded);
         return u;
     }
@@ -92,37 +94,39 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
         f = {p, g_generation, it->second};
         e = &f.entry;
     }
-    if (e && e->size == size && e->padded == padded && e->upload.offset % align == 0) {
+    if (e && e->size == size && e->padded == padded && e->upload.offset >= prefix && e->upload.offset % align == 0) {
         g_saved += padded;
         return e->upload;
     }
     Upload u;
-    if (g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u)) {  // nvn_buffer_cache.cpp
+    if (!prefix && g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u)) {  // nvn_buffer_cache.cpp
+        g_longest = std::max(g_longest, size);
         g_copies[p] = {size, padded, u};
         f = {p, g_generation, {size, padded, u}};
         return u;
     }
-    u = upload_alloc(padded, align);
+    u = upload_alloc(padded, align, prefix);
+    if (!u.ptr) return {};
     std::memcpy(u.ptr, p, size);
     if (padded > size) std::memset(u.ptr + size, 0, padded - size);
     if (upload_stats_on()) count_copy(p, size);
+    g_longest = std::max(g_longest, size);
     g_copies[p] = {size, padded, u};
     f = {p, g_generation, {size, padded, u}};
     g_copied += padded;
     return u;
 }
 
-void dedup_reset() { g_copies.clear(), g_generation++; }
+void dedup_reset() { g_copies.clear(), g_generation++, g_longest = 0; }
 
 void dedup_invalidate(const uint8_t* p, uint64_t size) {
     // Entries starting before p may still reach into it: look back over the few that can.
     auto it = g_copies.lower_bound(p + size);
     while (it != g_copies.begin()) {
         --it;
-        if (it->first + it->second.size <= p) {
-            if (p - it->first > (64ll << 20)) break;  // nothing larger than 64 MB is copied
-            continue;
-        }
+        const auto start = uintptr_t(it->first), query = uintptr_t(p);
+        if (reuse::outside(start, query, g_longest)) break;
+        if (reuse::outside(start, query, it->second.size)) continue;
         if (Front& f = front_of(it->first); f.p == it->first) f.generation = 0;
         it = g_copies.erase(it);
     }

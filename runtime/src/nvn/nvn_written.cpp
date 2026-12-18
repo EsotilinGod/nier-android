@@ -512,21 +512,18 @@ bool draw_inputs(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, const C
                     vs->hash.c_str());
         }
         if (ranged && from < end && end <= size && (from > 0 || end + 4096 < size) && !written_overlaps(p, size)) {
-            // A cache slot cannot guarantee offset >= from. Do not replace a
-            // trimmed ring upload with a second, potentially huge prefix allocation.
-            static const bool geometry_only = [] {
-                const char* mode = std::getenv("NX_BUFFER_CACHE");
-                return mode && mode[0] == '2';
-            }();
-            if (geometry_only && from) g_upload_kind = kUploadOther;
-            Upload u = dedup_upload(p + from, end - from, (end - from + 15) & ~15ull, 16);
-            if (u.offset >= from) {
-                u.offset -= from, u.ptr -= from;
-            } else {  // too near the ring's start to bind at offset - from: a copy of [0, end) with only the fetched part
-                u = upload_alloc((end + 15) & ~15ull, 16);
-                frame_guest_read(p + from, end - from, kReadVertex);
-                std::memcpy(u.ptr + from, p + from, end - from);
+            // Reserve only the missing prefix before copying. Dedup hits must also
+            // satisfy this binding's minimum offset, even after a ring wrap.
+            if (end > upload_capacity() && !async_gpu()) {
+                g_upload_kind = kUploadOther;
+                return false;
             }
+            Upload u = dedup_upload(p + from, end - from, (end - from + 15) & ~15ull, 16, from);
+            if (u.offset < from || !u.ptr) {
+                g_upload_kind = kUploadOther;
+                return false;
+            }
+            u.offset -= from, u.ptr -= from;
             in.vertex[s] = u;
         } else {
             in.vertex[s] = read_upload(cb, p, size, std::max<uint64_t>((size + 15) & ~15ull, 16), 16);

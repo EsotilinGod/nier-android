@@ -14,6 +14,7 @@
 #include <unordered_map>
 
 #include "nvn_draw_state.h"
+#include "nvn_reuse.h"
 #include "nvn_ultrawide.h"
 #include "platform.h"
 
@@ -88,15 +89,31 @@ uint64_t g_state_set = 0, g_state_kept = 0;  // state commands recorded and left
 template <typename T>
 bool same_bytes(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
 
-void bind_vertex(VkCommandBuffer cb, uint32_t binding, const Upload& u) {
-    Upload& now = g_bound.vertex[binding];
-    if ((g_bound.vertex_set >> binding & 1) && now.buffer == u.buffer && now.offset == u.offset) {
-        g_state_kept++;
-        return;
+uint64_t g_vertex_calls_saved = 0;
+void bind_vertices(VkCommandBuffer cb, const DrawInputs& in, const Upload& zero) {
+    VkBuffer buffers[16];
+    VkDeviceSize offsets[16];
+    uint32_t changed = 0;
+    const uint32_t used = in.used | (1u << 15);
+    for (uint32_t s = 0; s < 16; ++s) {
+        if (!(used & (1u << s))) continue;
+        const Upload& u = s == 15 ? zero : in.vertex[s];
+        Upload& now = g_bound.vertex[s];
+        if ((g_bound.vertex_set & (1u << s)) && now.buffer == u.buffer && now.offset == u.offset) {
+            ++g_state_kept;
+            continue;
+        }
+        buffers[s] = u.buffer;
+        offsets[s] = u.offset;
+        changed |= 1u << s;
+        now = u;
+        ++g_state_set;
     }
-    VkDeviceSize off = u.offset;
-    p_vkCmdBindVertexBuffers(cb, binding, 1, &u.buffer, &off);
-    now = u, g_bound.vertex_set |= 1u << binding, g_state_set++;
+    g_bound.vertex_set |= changed;
+    reuse::adjacent(changed, [&](uint32_t first, uint32_t count) {
+        p_vkCmdBindVertexBuffers(cb, first, count, buffers + first, offsets + first);
+        g_vertex_calls_saved += count - 1;
+    });
 }
 
 // Viewport, scissor, blend constants and the rasterizer's dynamic state (every pipeline declares them dynamic).
@@ -859,9 +876,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     bind_sets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout);
 
     // The vertex buffers resolved above, plus the zero stream (binding 15).
-    for (uint32_t s = 0; s < 15; s++)
-        if (in.used >> s & 1) bind_vertex(cb, s, in.vertex[s]);
-    bind_vertex(cb, 15, zero_stream());
+    bind_vertices(cb, in, zero_stream());
 
     VkViewport vp{0, 0, float(g_pass_extent.width), float(g_pass_extent.height), 0, 1};
     if (g_state.has_viewport)
@@ -1141,6 +1156,8 @@ void draw_begin_submit() {
 uint64_t recorded_draws();
 
 void draw_log_stats() {
+    log("nvn/vk: vertex bind calls avoided: %llu", (unsigned long long)g_vertex_calls_saved);
+    g_vertex_calls_saved = 0;
     if (g_vertex_barriers) log("nvn passes: %llu vertex-read barriers (G4)", (unsigned long long)g_vertex_barriers);
     dedup_log();
     cache_log();

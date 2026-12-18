@@ -117,7 +117,8 @@ constexpr VkBufferUsageFlags kUploadUsage =
     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-Upload upload_alloc(uint64_t size, uint64_t align);
+uint64_t upload_capacity();
+Upload upload_alloc(uint64_t size, uint64_t align, uint64_t prefix = 0);
 // nvn_frames.cpp: a buffer of its own for one big texture upload, freed when the submit being recorded retires.
 Upload staging_alloc(uint64_t size);
 // nvn_pipeline_cache.cpp: the on-disk pipeline cache, and the cost of what the replay creates (logged per window).
@@ -200,7 +201,7 @@ void frame_wait_all();
 uint64_t frame_upload_used();
 uint64_t frame_ring_size();  // the slots' upload ring (0: synchronous submits, no ring)
 uint64_t frame_completed();  // the serial of the last retired submit (for free_retired_images)
-Upload frame_upload_alloc(uint64_t size, uint64_t align);
+Upload frame_upload_alloc(uint64_t size, uint64_t align, uint64_t prefix = 0);
 VkDescriptorSet frame_descriptor_set(VkDescriptorSetLayout layout);
 // Pipelined: a submit with dispatches is split after the last one; its first part is queued at once and carries the
 // write-backs. frame_plan_split counts the submit's DispatchCompute commands and returns the last top-level list that

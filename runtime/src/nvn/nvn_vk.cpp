@@ -519,12 +519,14 @@ uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) {
     return 0;
 }
 
-Upload upload_alloc(uint64_t size, uint64_t align) {
-    if (async_gpu()) return frame_upload_alloc(size, align);
+uint64_t upload_capacity() { return g_upload_size; }
+Upload upload_alloc(uint64_t size, uint64_t align, uint64_t prefix) {
+    if (async_gpu()) return frame_upload_alloc(size, align, prefix);
     uint64_t at = (g_upload_used + align - 1) & ~(align - 1);
+    at = std::max(at, prefix);
     if (at + size > g_upload_size) {
         log("nvn/vk: upload buffer full (%llu + %llu bytes)", (unsigned long long)at, (unsigned long long)size);
-        at = 0;  // wraps: this submit's earlier data may be overwritten (grow the buffer when this shows)
+        at = prefix;  // wraps: this submit's earlier data may be overwritten (grow the buffer when this shows)
         replay::dedup_reset();  // shared copies may be among them
     }
     g_upload_used = at + size;
