@@ -144,6 +144,10 @@ uint64_t g_ring_size = 0, g_head = 0, g_tail = 0, g_begin = 0;
 VkBuffer g_spill_buf = VK_NULL_HANDLE;
 uint8_t* g_spill_ptr = nullptr;
 uint64_t g_spill_size = 0, g_spill_used = 0;
+// Retain unused tails only within this submit. Ownership stays with g_staging.
+struct SpillTail { VkBuffer buf; uint8_t* ptr; uint64_t used, size; };
+SpillTail spill_tails[32];
+unsigned tail_count = 0;
 uint64_t g_spill_reserved = 0, g_spill_peak = 0, g_spill_payload = 0;
 uint64_t g_spill_new = 0, g_spill_hits = 0, g_pass_cuts = 0;
 bool g_allow_cut = true;
@@ -507,6 +511,7 @@ VkCommandBuffer frame_begin(bool replay) {
     s.pool_used = true;
     g_next = (g_next + 1) % g_slot_count;
     g_begin = g_head;
+    tail_count = 0;
     g_spill_reserved = 0;
     g_spill_buf = VK_NULL_HANDLE, g_spill_ptr = nullptr, g_spill_size = g_spill_used = 0;
     s.replay = replay, s.part = s.queued = s.waited = 0, s.split_part = -1, s.ok = true;
@@ -717,6 +722,18 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align, uint64_t prefix) {
             g_spill_payload += sz;
             return {g_spill_buf, sat, g_spill_ptr + sat};
         }
+        for (unsigned i = 0; i < tail_count; ++i) {
+            auto& tail = spill_tails[i];
+            const uint64_t at = std::max(prefix, (tail.used + al - 1) & ~(al - 1));
+            if (at > tail.size || sz > tail.size - at) continue;
+            tail.used = at + sz;
+            g_spill_payload += sz;
+            return {tail.buf, at, tail.ptr + at};
+        }
+        auto save_tail = [&] {
+            if (g_spill_buf && g_spill_size - g_spill_used >= 4096 && tail_count < 32)
+                spill_tails[tail_count++] = {g_spill_buf, g_spill_ptr, g_spill_used, g_spill_size};
+        };
         const uint64_t cap = tuning::spill_size(prefix + sz, g_spill_reserved);
         auto account = [&](uint64_t bytes) {
             g_spill_reserved += bytes;
@@ -754,6 +771,7 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align, uint64_t prefix) {
             }
         }
         if (reused.ptr) {
+            save_tail();
             g_spill_buf = reused.buffer, g_spill_ptr = reused.ptr, g_spill_size = reused.cap, g_spill_used = prefix + sz;
             ++g_spill_hits;
             account(reused.cap);
@@ -784,6 +802,7 @@ Upload frame_upload_alloc(uint64_t size, uint64_t align, uint64_t prefix) {
             g_staging.push_back({g_submitted + 1, buffer, memory, static_cast<uint8_t*>(p), cap, true});
         }
         g_staging_count++, g_staging_bytes += cap;
+        save_tail();
         g_spill_buf = buffer, g_spill_ptr = static_cast<uint8_t*>(p), g_spill_size = cap, g_spill_used = prefix + sz;
         ++g_spill_new;
         account(cap);
