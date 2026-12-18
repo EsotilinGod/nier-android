@@ -378,6 +378,8 @@ public class Launcher extends Activity {
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría", "Completa (experimental)"},
                 new String[] {"Off", "Geometry", "Full (experimental)"}, 1));
+        options.add(new Option("NX_MALI_GEOMETRY", "Reutilizar geometría e índices (Mali 9)", "Reuse geometry and indices (Mali 9)",
+                new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_MALI_ADAPTIVE", "Detección de geometría variable", "Detect changing geometry",
                 new String[] {"0", "1"}, new String[] {"No", "Sí"}, new String[] {"Off", "On"}, 1));
         options.add(new Option("NX_BUFFER_CACHE_MB", "Límite de caché de geometría", "Geometry cache limit",
@@ -388,7 +390,7 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"Predeterminada", "Preferir caché de CPU (prueba)"},
                 new String[] {"Default", "Prefer CPU cache (test)"}, 0));
-        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 8)", "Vulkan batches (Mali 8)",
+        options.add(new Option("NX_MALI_BATCH", "Envíos Vulkan (Mali 9)", "Vulkan batches (Mali 9)",
                 new String[] {"0", "150", "300", "450"},
                 new String[] {"Original", "150 sin cortes", "300 sin cortes", "450 sin cortes"},
                 new String[] {"Original", "150 between passes", "300 between passes", "450 between passes"}, 1));
@@ -976,7 +978,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_MALI_ADAPTIVE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_RECENT_SETS", "NX_RENDER_PASS_OBJECTS", "NX_GEOMETRY_RANGES", "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_BUFFER_CACHE_MB", "NX_MALI_ADAPTIVE", "NX_MALI_GEOMETRY", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
@@ -984,7 +986,7 @@ public class Launcher extends Activity {
                 try (BufferedReader br = new BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
                     for (String line; (line = br.readLine()) != null; )
                         if (line.contains("nvn/vk:") || line.contains("gpu busy:") ||
-                                line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") ||
+                                line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") || line.contains("nvn: mali9:") ||
                                 line.contains("nvn: descriptor sets:") || line.contains("nvn: draw state:") ||
                                 line.contains("gpu time feed:") || line.contains("nier: resolution"))
                             sb.append(line).append('\n');
@@ -994,7 +996,7 @@ public class Launcher extends Activity {
             }
             File perfRoot = getExternalFilesDir(null);
             if (perfRoot != null) {
-                for (String name : new String[]{"mali8.log.prev", "mali8.log"}) {
+                for (String name : new String[]{"mali9.log.prev", "mali9.log"}) {
                     File metrics = new File(perfRoot, name);
                     if (!metrics.canRead()) continue;
                     sb.append("\n=== ").append(name).append(" (persistent, may overlap logcat) ===\n");

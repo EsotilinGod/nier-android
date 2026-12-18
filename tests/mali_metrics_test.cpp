@@ -9,10 +9,11 @@ int main() {
     namespace fs = std::filesystem;
     char temp[] = "./mali-metrics-XXXXXX";
     assert(mkdtemp(temp));
-    auto path = fs::path(temp) / "mali8.log";
+    auto path = fs::path(temp) / "mali9.log";
     nx::plat::MaliMetrics metrics;
     metrics.start(temp, true);
     metrics.record("irrelevant input");
+    metrics.record("nvn: mali9: VK_EXT_external_memory_host=0");
     metrics.record("nvn/vk: per frame over 60: 15 fps");
     metrics.record("nvn: buffer cache: dynamic bypass 4 hashes");
     metrics.record("gpu busy: 22 ms");
@@ -21,6 +22,7 @@ int main() {
     std::string data((std::istreambuf_iterator<char>(in)), {});
     assert(data.find("irrelevant") == data.npos && data.find("adaptive=1") != data.npos);
     assert(data.find("15 fps") != data.npos && data.find("22 ms") != data.npos);
+    assert(data.find("VK_EXT_external_memory_host=0") != data.npos);
     assert(data.find("4 hashes") != data.npos);
     fs::resize_file(path, 524288);
     metrics.start(temp, false);

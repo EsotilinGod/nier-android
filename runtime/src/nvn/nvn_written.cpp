@@ -21,6 +21,7 @@
 
 #include "nvn_draw_state.h"
 #include "nvn_mali_tuning.h"
+#include "nvn_mali_geometry.h"
 #include "platform.h"
 
 namespace nx::nvn {
@@ -455,7 +456,10 @@ static bool fetched_range(bool indexed, const Cmd& c, uint64_t& lo, uint64_t& hi
     if (indexed) {
         const uint8_t* p = guest_bytes(c.a[0]);
         if (!p) return false;
-        const auto [mn, mx] = tuning::index_range(p, count, index_size(c.mask));
+        const uint32_t width = index_size(c.mask);
+        const bool memo = geometry::enabled() && count >= 128;
+        if (memo) frame_guest_read(p, uint64_t(count) * width, kReadOther);
+        const auto [mn, mx] = memo ? geometry::bounds(p, count, width) : tuning::index_range(p, count, width);
         if (mn == UINT32_MAX || int64_t(mn) + c.i[1] < 0) return false;
         lo = uint64_t(int64_t(mn) + c.i[1]), hi = uint64_t(int64_t(mx) + c.i[1]);
     } else {

@@ -15,6 +15,7 @@
 
 #include "nvn_draw_state.h"
 #include "nvn_reuse.h"
+#include "nvn_mali_geometry.h"
 
 namespace nx::nvn {
 uint64_t hash_memory(const uint8_t* p, uint64_t size);  // nvn_sampler.cpp
@@ -30,6 +31,8 @@ struct Entry {
 };
 // By host address; several sizes of one address are rare, so the latest one is kept.
 std::map<const uint8_t*, Entry> g_copies;
+geometry::Pages<Entry> g_pages;
+uint64_t g_page_hits = 0, g_page_bytes = 0;
 uint64_t g_longest = 0;
 uint64_t g_subrange_bytes = 0, g_trim_bytes = 0, g_trim_requests = 0;
 uint64_t g_saved = 0, g_copied = 0;
@@ -104,6 +107,16 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
         return !v || v[0] != '0';
     }();
     const bool geometry = ranges && (g_upload_kind == kUploadVertex || g_upload_kind == kUploadIndex);
+    const bool indexed_ranges = geometry && !off && nx::nvn::geometry::enabled();
+    if (indexed_ranges && size >= 256 && size == padded) {
+        Upload sub;
+        if (g_pages.find(uintptr_t(p), size, align, prefix, sub)) {
+            ++g_page_hits;
+            g_page_bytes += size;
+            g_saved += size;
+            return sub;
+        }
+    }
     if (geometry && size >= 4096 && size == padded && !off) {
         // Reuse a contained slice without adding an alias to g_copies. Invalidation
         // removes the parent entry and therefore also invalidates every slice.
@@ -127,7 +140,9 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
     if ((!prefix || geometry) && g_upload_kind != kUploadOther && cache_upload(p, size, padded, align, u, prefix)) {  // nvn_buffer_cache.cpp
         if (prefix) g_trim_bytes += size;
         g_longest = std::max(g_longest, size);
-        g_copies[p] = {size, padded, u};
+        auto& stored = g_copies[p];
+        stored = {size, padded, u};
+        if (indexed_ranges) g_pages.add(uintptr_t(p), stored);
         f = {p, g_generation, {size, padded, u}};
         return u;
     }
@@ -137,15 +152,18 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
     if (padded > size) std::memset(u.ptr + size, 0, padded - size);
     if (upload_stats_on()) count_copy(p, size);
     g_longest = std::max(g_longest, size);
-    g_copies[p] = {size, padded, u};
+    auto& stored = g_copies[p];
+    stored = {size, padded, u};
+    if (indexed_ranges) g_pages.add(uintptr_t(p), stored);
     f = {p, g_generation, {size, padded, u}};
     g_copied += padded;
     return u;
 }
 
-void dedup_reset() { g_copies.clear(), g_generation++, g_longest = 0; }
+void dedup_reset() { geometry::invalidate(); g_copies.clear(), g_generation++, g_longest = 0; }
 
 void dedup_invalidate(const uint8_t* p, uint64_t size) {
+    geometry::invalidate();
     // Entries starting before p may still reach into it: look back over the few that can.
     auto it = g_copies.lower_bound(p + size);
     while (it != g_copies.begin()) {
@@ -182,6 +200,12 @@ std::array<uint8_t, 0x1000> driver_constants(ShaderStage stage, int st) {
 }
 
 void dedup_log() {
+    if (geometry::enabled()) {
+        log("nvn: mali9: %llu slice hits (%.2f MB), %llu index scans reused (%.2f MB)",
+            (unsigned long long)g_page_hits, double(g_page_bytes) / 1e6,
+            (unsigned long long)geometry::saved_scans, double(geometry::saved_bytes) / 1e6);
+        g_page_hits = g_page_bytes = geometry::saved_scans = geometry::saved_bytes = 0;
+    }
     log("nvn: geometry ranges: %.2f MB subranges reused, %.2f of %.2f MB trimmed served by cache (including fills)",
         double(g_subrange_bytes) / 1e6, double(g_trim_bytes) / 1e6, double(g_trim_requests) / 1e6);
     g_subrange_bytes = g_trim_bytes = g_trim_requests = 0;

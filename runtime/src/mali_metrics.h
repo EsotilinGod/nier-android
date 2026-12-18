@@ -16,14 +16,14 @@ public:
     void start(const std::string& root, bool adaptive) {
         std::lock_guard<std::mutex> guard(mutex);
         if (root.empty()) return;
-        path = root + "/mali8.log";
+        path = root + "/mali9.log";
         pending = "\n--- session " + std::to_string(std::time(nullptr))
                 + " adaptive=" + (adaptive ? "1" : "0") + " ---\n";
     }
 
     void record(std::string_view line) {
         const bool present = line.find("nvn/vk: present intervals ") != line.npos;
-        if (!present && line.find("nvn/vk: per frame over ") == line.npos &&
+        if (!present && line.find("nvn: mali9: ") == line.npos && line.find("nvn/vk: per frame over ") == line.npos &&
             line.find("gpu busy: ") == line.npos && line.find("nvn: buffer cache: ") == line.npos &&
             line.find("nvn: uploads copied ") == line.npos && line.find("nvn/vk: created over ") == line.npos)
             return;

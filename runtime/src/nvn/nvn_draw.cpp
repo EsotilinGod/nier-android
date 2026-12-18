@@ -91,6 +91,9 @@ template <typename T>
 bool same_bytes(const T& a, const T& b) { return std::memcmp(&a, &b, sizeof(T)) == 0; }
 
 uint64_t g_vertex_calls_saved = 0;
+struct MaliStages {
+    uint64_t draws = 0, textures = 0, sets = 0, inputs = 0, pipelines = 0;
+} g_mali_stages;
 void bind_vertices(VkCommandBuffer cb, const DrawInputs& in, const Upload& zero) {
     VkBuffer buffers[16];
     VkDeviceSize offsets[16];
@@ -665,7 +668,16 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
     }
     // Textures first: an upload or a layout change cannot happen inside the render pass.
+    static const bool measure = [] {
+        const char* profile = std::getenv("NX_GPU_PROFILE");
+        return std::getenv("NX_MALI_GEOMETRY") && profile && profile[0] == '3';
+    }();
+    uint64_t stage_start = measure ? plat::monotonic_ns() : 0;
     uint32_t gathered = gather_textures(*shaders);
+    if (measure) {
+        ++g_mali_stages.draws;
+        g_mali_stages.textures += plat::monotonic_ns() - stage_start;
+    }
     {   // NX_DUMP_DRAW_TEXTURES=<fs hash>@<draw>: the images the first such draw samples, snapshotted (frames/00000_c00000NN)
         static const char* env = std::getenv("NX_DUMP_DRAW_TEXTURES");
         static int done_count = 0;
@@ -735,7 +747,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             draw_end_rendering(cb, 1);
     }
 
+    if (measure) stage_start = plat::monotonic_ns();
     build_sets(cb, *shaders, layout);
+    if (measure) {
+        const uint64_t now = plat::monotonic_ns();
+        g_mali_stages.sets += now - stage_start;
+        stage_start = now;
+    }
     // Vertex and index data before the pass begins: a range a dispatch of this submit wrote may need a GPU copy
     // (nvn_written.cpp), which cannot be recorded inside a pass.
     DrawInputs in;
@@ -743,6 +761,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         g_stats.no_indices++;
         return false;
     }
+    if (measure) g_mali_stages.inputs += plat::monotonic_ns() - stage_start;
     check_vertex_ranges(vs, fs, indexed, c, in);  // NX_CHECK_VERTS (nvn_written.cpp)
     if (!g_rendering) {
         if (gpu_profile_on()) {
@@ -859,7 +878,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 g_state.viewport[0], g_state.viewport[1], g_state.viewport[2], g_state.viewport[3]);
         }
     }
+    if (measure) stage_start = plat::monotonic_ns();
     VkPipeline pipeline = graphics_pipeline(key, layout);
+    if (measure) g_mali_stages.pipelines += plat::monotonic_ns() - stage_start;
     if (!pipeline) {
         g_stats.no_pipeline++;
         return false;
@@ -1160,6 +1181,12 @@ void draw_log_stats() {
     log("nvn/vk: vertex bind calls avoided: %llu", (unsigned long long)g_vertex_calls_saved);
     g_vertex_calls_saved = 0;
     if (g_vertex_barriers) log("nvn passes: %llu vertex-read barriers (G4)", (unsigned long long)g_vertex_barriers);
+    if (g_mali_stages.draws) {
+        const auto& m = g_mali_stages;
+        log("nvn: mali9: %llu draws, CPU totals ms: textures %.2f, sets %.2f, geometry %.2f, pipeline %.2f",
+            (unsigned long long)m.draws, m.textures / 1e6, m.sets / 1e6, m.inputs / 1e6, m.pipelines / 1e6);
+        g_mali_stages = {};
+    }
     dedup_log();
     cache_log();
     render_pass_log();

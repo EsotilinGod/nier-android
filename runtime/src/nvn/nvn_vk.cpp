@@ -190,6 +190,32 @@ bool init() {
     p_vkEnumerateDeviceExtensionProperties(g_physical, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> dext(n);
     p_vkEnumerateDeviceExtensionProperties(g_physical, nullptr, &n, dext.data());
+    if (std::getenv("NX_MALI_GEOMETRY")) {
+        // Query support only. Guest memory may change before retirement.
+        const bool host = has_extension(dext, "VK_EXT_external_memory_host");
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT host_props{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkExternalMemoryFeatureFlags features = 0;
+        if (host && props.apiVersion >= VK_API_VERSION_1_1) {
+            VkPhysicalDeviceProperties2 info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            info.pNext = &host_props;
+            p_vkGetPhysicalDeviceProperties2(g_physical, &info);
+            auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalBufferProperties>(
+                gipa(g_instance, "vkGetPhysicalDeviceExternalBufferProperties"));
+            if (query) {
+                VkPhysicalDeviceExternalBufferInfo request{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+                request.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+                request.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+                VkExternalBufferProperties result{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+                query(g_physical, &request, &result);
+                features = result.externalMemoryProperties.externalMemoryFeatures;
+            }
+        }
+        log("nvn: mali9: VK_EXT_external_memory_host=%d vertex_index_import=%d alignment=%llu dedicated=%d",
+            int(host), int((features & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0),
+            (unsigned long long)host_props.minImportedHostPointerAlignment,
+            int((features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0));
+    }
     std::vector<const char*> dexts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     // Features: everything core the GPU has, dynamic rendering (1.3), 8-bit indices (NVN has them), clip-space
     // depth -1..1 (NVN's default depth mode, what Wonder uses), and on MoltenVK the portability subset's own
