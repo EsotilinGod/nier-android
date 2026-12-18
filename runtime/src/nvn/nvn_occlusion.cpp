@@ -48,10 +48,12 @@ bool forced() { return std::getenv("NX_OCCL_FORCE") != nullptr; }
 
 bool on() {
     static const bool v = [] {
-        const char* e = std::getenv("NX_OCCL");
+        // Do not set NX_OCCL in the shared config used by the stable APK.
+        const char* e = std::getenv("NX_MALI_OCCL");
+        if (!e) e = std::getenv("NX_OCCL");
         bool want = e && e[0] == '1' && !forced();
         // Not with NX_ZERO_DRAWS: its queries wrap every draw (two occlusion queries cannot be active at once).
-        bool can = vk_indirect_count() && !zero_draws_on();
+        bool can = vk_indirect_count() && !zero_draws_on() && p_vkCmdDrawIndexedIndirectCountKHR && p_vkCmdDrawIndirectCountKHR;
         log("nvn: occlusion culling %s", want && can ? "on the GPU (queries and indirect count draws)"
                                          : want ? "off (no VK_KHR_draw_indirect_count)" : "off (NX_OCCL=1: on)");
         return want && can;
@@ -146,7 +148,8 @@ void occlusion_conditional(VkCommandBuffer cb, const Cmd& c, const Targets& t) {
     // Mode 1: drawn when the counter at the address differs from the u64 16 bytes on (0 in P5R's slots): when the
     // object's query passed samples. Other modes: drawn.
     auto it = g_reports.find(c.a[0]);
-    if (c.n != 1 || it == g_reports.end() || it->second < 0 || !p_vkCmdDrawIndexedIndirectCountKHR) {
+    // Avoid conditional draws inside another measurement or before a valid report.
+    if (g_object || !g_pool || !c.a[0] || c.n != 1 || it == g_reports.end() || it->second < 0 || !p_vkCmdDrawIndexedIndirectCountKHR) {
         g_stats_occl.unknown++;
         return;
     }
@@ -176,7 +179,7 @@ void occlusion_query_end(VkCommandBuffer cb, int32_t q) {
 
 bool occlusion_draw(VkCommandBuffer cb, bool indexed, uint32_t count, uint32_t instances, uint32_t first,
                     int32_t vertex_offset, uint32_t first_instance) {
-    if (g_conditional < 0 || uint32_t(g_conditional) >= g_result.size()) return false;
+    if (g_object || g_conditional < 0 || uint32_t(g_conditional) >= g_result.size()) return false;
     if (first_instance && !vk_features().drawIndirectFirstInstance) return false;
     const Upload& r = g_result[size_t(g_conditional)];
     if (indexed) {
@@ -194,7 +197,7 @@ bool occlusion_draw(VkCommandBuffer cb, bool indexed, uint32_t count, uint32_t i
 
 void occlusion_log() {
     auto& s = g_stats_occl;
-    if (s.queries || s.conditional || s.unknown)
+    if (on() || s.queries || s.conditional || s.unknown)
         log("nvn: occlusion: %llu queries, %llu conditional draws on their results, %llu drawn unknown, %llu copies, "
             "%llu objects of several draws, %llu past the queries",
             (unsigned long long)s.queries, (unsigned long long)s.conditional, (unsigned long long)s.unknown,

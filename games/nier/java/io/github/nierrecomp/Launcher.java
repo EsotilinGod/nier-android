@@ -371,6 +371,9 @@ public class Launcher extends Activity {
                 new String[] {"0", "2", "1"},
                 new String[] {"Desactivada", "Geometría (64 MB)", "Completa (experimental)"},
                 new String[] {"Off", "Geometry (64 MB)", "Full (experimental)"}, 1));
+        options.add(new Option("NX_MALI_OCCL", "Oclusión GPU (experimental)", "GPU occlusion (experimental)",
+                new String[] {"0", "1"}, new String[] {"Desactivada", "Consultas Vulkan"},
+                new String[] {"Off", "Vulkan queries"}, 0));
         options.add(new Option("NX_RING_CACHED", "Memoria de carga Vulkan", "Vulkan upload memory",
                 new String[] {"0", "1"},
                 new String[] {"Predeterminada", "Preferir caché de CPU (prueba)"},
@@ -959,7 +962,7 @@ public class Launcher extends Activity {
             sb.append("Package: ").append(getPackageName()).append('\n');
             Map<String, String> active = readConfig(new File(dataDir(), "config.txt"));
             for (String key : new String[] {"RESOLUTION", "NX_NIER_MIN_SCALE", "NX_GPU_PROFILE",
-                    "NX_MALI_BATCH", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
+                    "NX_MALI_BATCH", "NX_MALI_OCCL", "NX_RING_CACHED", "NX_BUFFER_CACHE", "NX_UPLOAD_RING_MB", "NX_SHADOWS", "NX_DISABLE_BLOOM"})
                 sb.append(key).append('=').append(active.get(key)).append('\n');
             try {
                 Process p = new ProcessBuilder("logcat", "-d", "-t", "3000", "nier:V", "*:S")
@@ -967,7 +970,7 @@ public class Launcher extends Activity {
                 try (BufferedReader br = new BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
                     for (String line; (line = br.readLine()) != null; )
                         if (line.contains("nvn/vk:") || line.contains("gpu busy:") ||
-                                line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") ||
+                                line.contains("nvn: occlusion") || line.contains("nvn: buffer cache:") || line.contains("nvn: uploads") ||
                                 line.contains("nvn: descriptor sets:") || line.contains("nvn: draw state:") ||
                                 line.contains("gpu time feed:") || line.contains("nier: resolution"))
                             sb.append(line).append('\n');

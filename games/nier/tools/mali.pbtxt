@@ -9,6 +9,7 @@ data_sources {
       atrace_apps: "io.github.nierrecomp.nce2"
       atrace_apps: "io.github.nierrecomp.nce3"
       atrace_apps: "io.github.nierrecomp.nce4"
+      atrace_apps: "io.github.nierrecomp.nce4occl"
       ftrace_events: "sched/sched_switch"
       ftrace_events: "power/cpu_frequency"
     }
